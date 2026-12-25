@@ -108,7 +108,7 @@ npm test
 
 - 快捷键：`1` Trace、`2` Context、`3` Content、`Esc` 关闭详情、`←/→` 在 Context 的调用间切换。
 - 深链：`#/s/<sessionId>?view=trace|context|content&span=<spanId>`；顶栏可复制当前深链、打开 Trace Bundle JSON。
-- 侧栏：搜索标题 / 项目 / 路径 / 模型，按来源筛选，按项目文件夹分组，支持最新/最早排序。
+- 侧栏：时间范围预设（全部 / 今天 / 近 7 天 / 近 30 天，按浏览器本地时区自然日边界，选择记入 `localStorage`）、搜索标题 / 项目 / 路径 / 模型、按来源筛选（计数随当前时间范围更新）、按项目文件夹分组，支持最新/最早排序；筛选后列表与可见计数同步更新，无结果时显示明确空态。时间筛选与列表显示/排序统一使用会话 `startedAt` 的本地时间。
 - 选中 span 会在 Trace、Context、Content 之间联动，详情抽屉共享当前选中项。
 
 本地 HTTP 接口（只有 GET，无鉴权、无写接口）：
@@ -164,7 +164,7 @@ npm test
 - **OTel / ClickHouse 数据链路**：OTel Collector、ClickHouse 存储、normalizer、`agentlens` CLI 与 OpenCode 插件。
 - **Eval**：dataset 执行器、rule / LLM judge / trajectory grader、评测报告与 A/B 实验；当前只有 `schemas/dataset.schema.json` 的数据格式定义和方案。
 - **CI 与回归门禁**：`agentlens gate`、baseline 管理、评测回归门禁尚未实现；现有 GitHub Actions 只运行 typecheck、测试、schema 语法校验与 viewer 冒烟检查。
-- **测试与回归保障**：现有解析器 fixture 测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode 与调用统计；CI 已接入 typecheck/test/build/冒烟，端到端测试仍待补齐。
+- **测试与回归保障**：现有解析器 fixture 测试与时间范围边界测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode、调用统计及今天/近 7 天/近 30 天/跨月跨年/本地时区/未知时间；CI 已接入 typecheck/test/build/冒烟，端到端测试仍待补齐。
 - **性能与扩展**：会话索引/落盘缓存、Antigravity 冷启动优化、更多 agent 适配器（如在官方 OpenCode 之上的插件）、跨来源对比和正式产品页面。
 - **Bundle 统一**：为非 Claude 来源与子代理完善符合 `schemas/trace.schema.json` 的导出语义。
 
@@ -196,6 +196,7 @@ AgentLens/
 │   ├── public/
 │   │   ├── types.ts               # Node/浏览器共享类型契约（仅类型）
 │   │   ├── call-stats.ts          # 调用统计口径（浏览器 + Node 共用）
+│   │   ├── time-filter.ts         # 侧栏时间范围筛选与本地自然日边界
 │   │   ├── app.ts                 # 单页前端源码（零框架）
 │   │   ├── {index.html,styles.css}
 │   │   └── dist/                  # tsc 编译产物（gitignored，npm run build / start 生成）

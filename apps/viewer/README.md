@@ -24,7 +24,7 @@ npm test
 ## TypeScript 结构
 
 - **Node 端**（`server.ts`、`lib/*.ts`、`test/*.test.ts`）由 Node 原生类型擦除直接运行，使用显式 `.ts` 扩展名导入，无需编译到 dist。
-- **浏览器端**（`public/app.ts`、`public/call-stats.ts`、`public/types.ts`）由 `tsc -p tsconfig.browser.json` 编译到 `public/dist/`，不引入 bundler；`index.html` 通过 `/dist/app.js` 加载，`npm start` / `npm run dev` 会自动先构建。`public/dist/` 已被 gitignore，不提交构建产物。
+- **浏览器端**（`public/app.ts`、`public/call-stats.ts`、`public/time-filter.ts`、`public/types.ts`）由 `tsc -p tsconfig.browser.json` 编译到 `public/dist/`，不引入 bundler；`index.html` 通过 `/dist/app.js` 加载，`npm start` / `npm run dev` 会自动先构建。`public/dist/` 已被 gitignore，不提交构建产物。
 - `public/types.ts` 是 Node 与浏览器共用的纯类型契约（统一 session/span、API 响应、前端状态与调用统计），Node 侧通过 `import type` 引用，不产生运行时依赖。
 - `tsconfig.base.json` 开启严格模式（`strict`、`noUnusedLocals`、`noImplicitReturns`、`verbatimModuleSyntax`、`erasableSyntaxOnly` 等）；`npm run typecheck` 同时检查 Node 与浏览器两套配置。
 
@@ -43,6 +43,20 @@ npm test
 - 主会话：`~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`
 - 子代理：`~/.claude/projects/<encoded-cwd>/<sessionId>/subagents/agent-<agentId>.jsonl`（+ `agent-<agentId>.meta.json`）
 - 只读，不修改任何 transcript。
+
+## 侧栏时间范围筛选
+
+侧栏会话列表顶部提供紧凑预设切换：**全部 / 今天 / 近 7 天 / 近 30 天**（默认 `全部`），口径由 `public/time-filter.ts` 实现并有单元测试覆盖：
+
+- **自然日边界按浏览器本地时区计算**（`new Date(y, m, d)` 的本地 00:00，不做 UTC 日期字符串切片）；区间为左闭右开 `[start, nextLocalMidnight)`。
+  - `今天`：今天本地 00:00 至明天本地 00:00。
+  - `近 7 天`：含今天及前 6 个本地自然日（共 7 天）；起始日为“7 天前”的 00:00 之前不计。
+  - `近 30 天`：含今天及前 29 个本地自然日（共 30 天）；起始日为“30 天前”的 00:00 之前不计。
+  - 跨月、跨年、闰年由本地日历日期构造自动处理。
+- **会话时间口径**：筛选、列表显示、排序与项目分组统一使用会话的 `startedAt` 本地时间（`parseStartedAt`），避免 UTC 日期导致的跨日错位。
+- **未知时间**：`startedAt` 缺失 / 空 / 非法时无法判断自然日；`全部` 视图保留这些会话，选择任意具体时间范围时排除。
+- **联动更新**：时间筛选变化后，会话列表、`N 个会话 · M 个项目`、项目组计数、来源 chips 计数同步更新；无结果时显示明确空态（如「近 7 天」内没有会话 / 没有匹配搜索的会话）。主区域当前打开的会话内容不因侧栏筛选而切换。
+- **持久化**：选择写入 `localStorage` 的 `agentlens.timeRange`，刷新后恢复；非法值或 localStorage 不可用时回退 `all`。
 
 ## 调用统计口径（Trace 摘要 / 调用分布）
 
@@ -168,6 +182,7 @@ apps/viewer/
 ├── lib/bocomcode.ts           # BocomCode 解析（SQLite JSON，opencode v2 结构）
 ├── public/types.ts            # Node/浏览器共享类型契约（仅类型）
 ├── public/call-stats.ts       # 调用统计口径（浏览器 + Node 共用）
+├── public/time-filter.ts      # 会话时间范围预设与本地自然日边界（浏览器 + 测试共用）
 ├── public/{index.html,styles.css}
 ├── public/app.ts              # 单页前端源码（零框架）
 ├── public/dist/               # tsc 编译产物（gitignored，npm run build 生成）
@@ -180,7 +195,7 @@ apps/viewer/
 
 - 只读 Claude Code；OpenCode 插件方案见 `docs/AgentLens-开发方案.md` §4.3。
 - 会话列表每次请求实时解析（按 mtime 缓存）；会话很多时再加落盘索引。
-- 侧栏层级：顶部来源筛选 chips（全部 / claude / dsh / antigravity / bocomcode，带数量）→ 按项目文件夹分组（可折叠，组按最近会话时间排序）→ 组内会话按开始时间排序（右上按钮切 最新在前 / 最早在前），每个会话带来源标记：`claude`（紫）/ `dsh`（粉）/ `antigravity`（蓝）/ `bocomcode`（青）。
+- 侧栏层级：顶部时间范围预设（全部 / 今天 / 近 7 天 / 近 30 天，本地自然日边界，`localStorage` 持久化）与来源筛选 chips（全部 / claude / dsh / antigravity / bocomcode，按当前时间范围计数）→ 按项目文件夹分组（可折叠，组按最近会话时间排序）→ 组内会话按开始时间排序（右上按钮切 最新在前 / 最早在前），每个会话带来源标记：`claude`（紫）/ `dsh`（粉）/ `antigravity`（蓝）/ `bocomcode`（青）。
 - Antigravity 冷启动要解全部 SQLite 库（耗时随本地会话数增长），之后按 mtime 缓存——以后可以落盘索引。
 - Context / Content 的「内容构成」是字符估算，不是逐次上下文快照。
 - LLM span 的 `detail.inputTail` 来自 `api-request.tail` → `api-request-blob`：只含**这次请求新增的消息**（不是完整 prompt），每条消息的 block 预览截到 800 字符、每次最多 8 条。部分 blob 没有落盘（实测约 1/4～1/3 的 tail 引用找不到对应 blob），这些计入 `missing`，UI 里会标出来。

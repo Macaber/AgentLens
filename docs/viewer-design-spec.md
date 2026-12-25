@@ -87,7 +87,7 @@
 - **Appbar**：`☰` 折叠侧栏 · 会话标题 + sessionId 短码 · 分段 tabs（Trace / Context / Content）· 复制深链 · 下载 bundle。
 - **meta-strip**：路径（中间截断）· 时间范围 · 版本 · branch · model · 压缩次数。
 - 路由：`#/s/<sessionId>?view=trace|context|content&span=<spanId>`；快捷键 `1/2/3` 切视图，`Esc` 关详情，`←/→` 在 Context 调用间切换。
-- 侧栏：按 今天/昨天/更早 分组；每项 = 标题 + 元信息一行 + 2px token 构成微条 + 右侧总 token；错误时 6px 红点；选中用左侧 3px accent 竖条（不再整圈描边）。
+- 侧栏：顶部紧凑时间范围预设（全部 / 今天 / 近 7 天 / 近 30 天，按浏览器本地时区自然日边界，选择持久化到 `localStorage`）与来源筛选 chips；按项目文件夹分组；每项 = 标题 + 元信息一行 + 2px token 构成微条 + 右侧总 token；错误时 6px 红点；选中用左侧 3px accent 竖条（不再整圈描边）；筛选后的会话数、项目数与来源计数同步更新，空结果给出明确空态。
 
 ## D. Trace 视图
 
@@ -126,7 +126,7 @@
 
 ## G. 状态与降级
 
-- 空态：无会话（`还没有找到会话` + 重新扫描）、搜索无结果、无 shape 数据（Context 仍显示精确 token 增长，构成区给占位）、无内容快照、筛选 0 行、无工具调用、无压缩。
+- 空态：无会话（`还没有找到会话` + 重新扫描）、搜索无结果、时间范围无结果（如「近 7 天」内没有会话）、无 shape 数据（Context 仍显示精确 token 增长，构成区给占位）、无内容快照、筛选 0 行、无工具调用、无压缩。
 - 骨架屏：会话列表 6 项、详情 6 个 metric + 10 行（`sk` 动画）。
 - 断点：≥1440 三栏常驻；1280–1439 抽屉 overlay；1100–1279 侧栏 220 + 标签列 220 + Context/Content 变单列；<1100 侧栏变抽屉（`☰` 打开）。
 - 长文本：行内省略 + title；路径中间截断；`pre` max-height 240px 可展开；数字 <1000 整数、≥1000 `148.2k`、≥1e6 `1.23M`、估算加 `≈`。
@@ -147,7 +147,7 @@
 |---|---|
 | Shell | `.appbar` `.crumb` `.meta-strip` `.view` `.view-sub` `.view-scroll` |
 | 导航 | `.tabs` `.tab` `.segmented` `.seg` `.icon-btn` |
-| 侧栏 | `.session-item` `.si-title` `.si-meta` `.si-bar` `.si-num` `.si-dot-err` |
+| 侧栏 | `.time-filter` `.time-seg` `.session-item` `.si-title` `.si-meta` `.si-bar` `.si-num` `.si-dot-err` |
 | Metric | `.metric-strip` `.metric` `.metric-k/v/s` `.call-dist*` `.call-pill*` |
 | Trace | `.timeline` `.tl-axis` `.tl-tick` `.tl-gap-label` `.tl-grid` `.tl-row.kind-*` `.tl-label` `.tl-text` `.tl-name` `.tl-sub` `.tl-meta` `.tl-bar.*` `.tl-legend` |
 | 详情 | `.detail-kpis` `.dsec` `.kv` `.tok-table` `.block-head` `.detail-actions` |
