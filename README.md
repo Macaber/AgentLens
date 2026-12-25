@@ -11,6 +11,7 @@ AgentLens 是面向 Coding Agent 的本地优先可观测项目。当前仓库**
 | 能力 | 状态 |
 |---|---|
 | 本地 Viewer（Trace / Context / Content 三视图） | **已实现**，见 `apps/viewer/` |
+| 主题（默认浅色 / 可切换保留的暗色） | **已实现**：appbar 切换按钮，选择持久化到 `localStorage`，刷新保持 |
 | 本地数据源：Claude Code / DeepSeek Harness / Antigravity / BocomCode | **已实现**，统一映射到同一套 session 模型 |
 | 本地 HTTP API 与 Trace Bundle 导出 | **已实现**；Bundle 导出存在来源映射限制，见下文 |
 | Trace / Dataset JSON Schema | **已提供**（`schemas/`），仅数据结构定义 |
@@ -18,7 +19,7 @@ AgentLens 是面向 Coding Agent 的本地优先可观测项目。当前仓库**
 | Eval Runner、graders、A/B、回归门禁、CI 工作流 | **未实现**；当前只有 dataset Schema 与方案 |
 | AI 诊断 / 根因分析 / 自动修复 | **未实现** |
 | Go 后端 / 单二进制分发 | **未实现** |
-| 自动化测试与类型检查 | **已提供**：解析/调用统计测试（`npm test`，基于 `node:test`）、严格 TypeScript 类型检查（`npm run typecheck`）与 GitHub Actions CI（`.github/workflows/ci.yml`） |
+| 自动化测试与类型检查 | **已提供**：解析/调用统计/时间范围/主题偏好测试（`npm test`，基于 `node:test`）、严格 TypeScript 类型检查（`npm run typecheck`）与 GitHub Actions CI（`.github/workflows/ci.yml`） |
 
 ## 快速开始（本地 Viewer）
 
@@ -108,6 +109,7 @@ npm test
 
 - 快捷键：`1` Trace、`2` Context、`3` Content、`Esc` 关闭详情、`←/→` 在 Context 的调用间切换。
 - 深链：`#/s/<sessionId>?view=trace|context|content&span=<spanId>`；顶栏可复制当前深链、打开 Trace Bundle JSON。
+- 主题：**默认浅色主题**；appbar 右侧提供可见的浅色 / 暗色切换按钮（显示目标主题），原暗色主题完整保留。选择写入 `localStorage` 的 `agentlens.theme`（`light` / `dark`），刷新后恢复；`<head>` 内联脚本在样式加载前应用主题以避免闪烁，非法值或存储不可用时回退浅色。浅色 token 覆盖三视图、侧栏、抽屉、浮层、treemap、SVG 图表、类别 / token 色、hover / selected / 边框与滚动条，并保证正文与弱化文字在面板及浅色 treemap 色块上满足 WCAG 对比度（≥4.5:1）。详见 [`docs/viewer-design-spec.md`](docs/viewer-design-spec.md)。
 - 侧栏：时间范围预设（全部 / 今天 / 近 7 天 / 近 30 天，按浏览器本地时区自然日边界，选择记入 `localStorage`）、搜索标题 / 项目 / 路径 / 模型、按来源筛选（计数随当前时间范围更新）、按项目文件夹分组，支持最新/最早排序；筛选后列表与可见计数同步更新，无结果时显示明确空态。时间筛选与列表显示/排序统一使用会话 `startedAt` 的本地时间。
 - 选中 span 会在 Trace、Context、Content 之间联动，详情抽屉共享当前选中项。
 
@@ -164,7 +166,7 @@ npm test
 - **OTel / ClickHouse 数据链路**：OTel Collector、ClickHouse 存储、normalizer、`agentlens` CLI 与 OpenCode 插件。
 - **Eval**：dataset 执行器、rule / LLM judge / trajectory grader、评测报告与 A/B 实验；当前只有 `schemas/dataset.schema.json` 的数据格式定义和方案。
 - **CI 与回归门禁**：`agentlens gate`、baseline 管理、评测回归门禁尚未实现；现有 GitHub Actions 只运行 typecheck、测试、schema 语法校验与 viewer 冒烟检查。
-- **测试与回归保障**：现有解析器 fixture 测试与时间范围边界测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode、调用统计及今天/近 7 天/近 30 天/跨月跨年/本地时区/未知时间；CI 已接入 typecheck/test/build/冒烟，端到端测试仍待补齐。
+- **测试与回归保障**：现有解析器 fixture 测试、时间范围边界测试与主题偏好测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode、调用统计、今天/近 7 天/近 30 天/跨月跨年/本地时区/未知时间，以及默认浅色、主题切换、`localStorage` 持久化/回退与暗色 token 保留；CI 已接入 typecheck/test/build/冒烟，端到端测试仍待补齐。
 - **性能与扩展**：会话索引/落盘缓存、Antigravity 冷启动优化、更多 agent 适配器（如在官方 OpenCode 之上的插件）、跨来源对比和正式产品页面。
 - **Bundle 统一**：为非 Claude 来源与子代理完善符合 `schemas/trace.schema.json` 的导出语义。
 
@@ -197,6 +199,7 @@ AgentLens/
 │   │   ├── types.ts               # Node/浏览器共享类型契约（仅类型）
 │   │   ├── call-stats.ts          # 调用统计口径（浏览器 + Node 共用）
 │   │   ├── time-filter.ts         # 侧栏时间范围筛选与本地自然日边界
+│   │   ├── theme.ts               # 主题默认值、切换与 localStorage 持久化
 │   │   ├── app.ts                 # 单页前端源码（零框架）
 │   │   ├── {index.html,styles.css}
 │   │   └── dist/                  # tsc 编译产物（gitignored，npm run build / start 生成）

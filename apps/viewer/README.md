@@ -24,7 +24,7 @@ npm test
 ## TypeScript 结构
 
 - **Node 端**（`server.ts`、`lib/*.ts`、`test/*.test.ts`）由 Node 原生类型擦除直接运行，使用显式 `.ts` 扩展名导入，无需编译到 dist。
-- **浏览器端**（`public/app.ts`、`public/call-stats.ts`、`public/time-filter.ts`、`public/types.ts`）由 `tsc -p tsconfig.browser.json` 编译到 `public/dist/`，不引入 bundler；`index.html` 通过 `/dist/app.js` 加载，`npm start` / `npm run dev` 会自动先构建。`public/dist/` 已被 gitignore，不提交构建产物。
+- **浏览器端**（`public/app.ts`、`public/call-stats.ts`、`public/time-filter.ts`、`public/theme.ts`、`public/types.ts`）由 `tsc -p tsconfig.browser.json` 编译到 `public/dist/`，不引入 bundler；`index.html` 通过 `/dist/app.js` 加载，`npm start` / `npm run dev` 会自动先构建。`public/dist/` 已被 gitignore，不提交构建产物。
 - `public/types.ts` 是 Node 与浏览器共用的纯类型契约（统一 session/span、API 响应、前端状态与调用统计），Node 侧通过 `import type` 引用，不产生运行时依赖。
 - `tsconfig.base.json` 开启严格模式（`strict`、`noUnusedLocals`、`noImplicitReturns`、`verbatimModuleSyntax`、`erasableSyntaxOnly` 等）；`npm run typecheck` 同时检查 Node 与浏览器两套配置。
 
@@ -36,7 +36,16 @@ npm test
 | **Context** | 每次主会话 LLM 调用的上下文窗口：跨调用堆叠柱（cache read / cache write / input，真实 usage）+ 模型上限/200k 参考线 + 压缩事件 + 峰值标注；单次调用构成（系统提示 / 工具定义 / 对话消息 估算比例，对话消息再按 tool_result(按工具) / thinking / text / tool_use / user 展开）；右侧固定开销（system、tools 列表、× 调用次数累计）与调用元数据。点击柱子 → 选中该 span，联动 Trace 与详情。 |
 | **Content** | 内容地图：squarified treemap，一级 = 内容类别，`工具输出` 再按工具类别细分，**子代理内容**单列一类（再按 thinking / text / tool_use / tool_result / user 细分，明细行带 ⛓ 子代理名）；另有条形模式；区 B 固定开销单列（避免「系统提示只占 1%」的误读）；右侧该类别的明细列表，点击 → 选中 span。 |
 
-交互：`1/2/3` 切视图，`Esc` 关详情，`←/→` 在 Context 调用间切换；深链 `#/s/<sessionId>?view=context&span=<spanId>`；appbar 可复制深链、下载 Trace Bundle。
+交互：`1/2/3` 切视图，`Esc` 关详情，`←/→` 在 Context 调用间切换；深链 `#/s/<sessionId>?view=context&span=<spanId>`；appbar 可切换浅色 / 暗色主题、复制深链、下载 Trace Bundle。
+
+## 主题（默认浅色 / 暗色可选）
+
+- **默认浅色**：`index.html` 的 `<html data-theme="light">` 与 `styles.css` 的 `:root` 提供完整浅色 token；原暗色配色完整保留在 `:root[data-theme="dark"]`，外观与改造前一致。
+- **切换入口**：appbar 右侧提供可见按钮 `#theme-toggle`（显示目标主题：`暗色` / `浅色`，含 `title` 与 `aria-label`），点击在 `light` / `dark` 间切换；无需重绘图表，全部组件与内联 SVG 通过 CSS 变量即时换色。
+- **持久化**：选择写入 `localStorage` 的 `agentlens.theme`（值为 `light` 或 `dark`），刷新后恢复；缺失、非法值或存储不可用时回退 `light`，写入失败不影响当前页面切换。`<head>` 内联脚本在样式表加载前应用已存主题，避免首屏闪烁；`boot()` 再通过 `public/theme.ts` 读取并同步按钮状态。
+- **覆盖范围**：三视图（Trace / Context / Content）、侧栏、详情抽屉、tooltip / toast 浮层、treemap、手写 SVG 图表、工具 / 内容 / token 类别色，以及 hover、selected、焦点环、边框、代码块、表格行线、网格线、斜纹和滚动条。`app.ts` 中 `TOOL_COLOR` / `CAT_COLOR` 改为 CSS 变量；treemap 色块使用 `color-mix(in srgb, var(--c-*) 18%, transparent)`（边框 45%），随主题自动适配。
+- **对比度**：浅色 `--text-muted` / `--text-dim` 在白底、`--bg-3` 与 18% 着色 treemap 块上均保持 ≥4.5:1；类别色与 token 色在白底 ≥4.5:1（`--c-error` / `--c-attach` 在 `--bg-3` 约 4.3:1，仅用于图标 / 数据条而不用于正文）。堆叠条文字使用 `--stackbar-text`（浅色白字、暗色深字）。暗色沿用原有 token 与原有硬编码值（提取为组件专用 token），不改变默认暗色观感。
+- **测试**：`test/theme.test.ts` 覆盖默认浅色、切换 / 校验 / 非法值回退、localStorage 读写与抛错容错、HTML 默认属性 / 首屏内联脚本 / 切换按钮，以及样式表的浅色默认 token 与暗色保留块。
 
 ## 数据来源
 
@@ -183,19 +192,21 @@ apps/viewer/
 ├── public/types.ts            # Node/浏览器共享类型契约（仅类型）
 ├── public/call-stats.ts       # 调用统计口径（浏览器 + Node 共用）
 ├── public/time-filter.ts      # 会话时间范围预设与本地自然日边界（浏览器 + 测试共用）
+├── public/theme.ts            # 主题默认值、切换与 localStorage 持久化（浏览器 + 测试共用）
 ├── public/{index.html,styles.css}
 ├── public/app.ts              # 单页前端源码（零框架）
 ├── public/dist/               # tsc 编译产物（gitignored，npm run build 生成）
 └── test/*.test.ts             # node:test 解析/统计测试（合成 fixture，不读取用户会话）
 ```
 
-测试与检查：`npm run typecheck`、`npm test`（Node ≥ 22.18，使用内置 `node:test` 与 `node:sqlite`；测试数据在系统临时目录生成，不提交任何 trace/data）；CI 见仓库根目录 `.github/workflows/ci.yml`。
+测试与检查：`npm run typecheck`、`npm test`（Node ≥ 22.18，使用内置 `node:test` 与 `node:sqlite`；测试数据在系统临时目录生成，不提交任何 trace/data；包含解析、调用统计、时间范围与主题偏好测试）；CI 见仓库根目录 `.github/workflows/ci.yml`。
 
 ## 已知限制 / 下一步
 
 - 只读 Claude Code；OpenCode 插件方案见 `docs/AgentLens-开发方案.md` §4.3。
 - 会话列表每次请求实时解析（按 mtime 缓存）；会话很多时再加落盘索引。
 - 侧栏层级：顶部时间范围预设（全部 / 今天 / 近 7 天 / 近 30 天，本地自然日边界，`localStorage` 持久化）与来源筛选 chips（全部 / claude / dsh / antigravity / bocomcode，按当前时间范围计数）→ 按项目文件夹分组（可折叠，组按最近会话时间排序）→ 组内会话按开始时间排序（右上按钮切 最新在前 / 最早在前），每个会话带来源标记：`claude`（紫）/ `dsh`（粉）/ `antigravity`（蓝）/ `bocomcode`（青）。
+- 主题目前为浅色 / 暗色两态（不跟随系统 `prefers-color-scheme`，默认浅色）；首屏主题由内联脚本同步，若浏览器禁用脚本则保持默认浅色。
 - Antigravity 冷启动要解全部 SQLite 库（耗时随本地会话数增长），之后按 mtime 缓存——以后可以落盘索引。
 - Context / Content 的「内容构成」是字符估算，不是逐次上下文快照。
 - LLM span 的 `detail.inputTail` 来自 `api-request.tail` → `api-request-blob`：只含**这次请求新增的消息**（不是完整 prompt），每条消息的 block 预览截到 800 字符、每次最多 8 条。部分 blob 没有落盘（实测约 1/4～1/3 的 tail 引用找不到对应 blob），这些计入 `missing`，UI 里会标出来。
