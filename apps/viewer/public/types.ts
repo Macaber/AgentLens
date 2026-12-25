@@ -10,6 +10,7 @@ export type ViewName = 'trace' | 'context' | 'content';
 export type FilterKey = 'all' | 'llm' | 'tool' | 'skill' | 'bash' | 'subagent' | 'compact' | 'error';
 export type SortDir = 'asc' | 'desc';
 export type TimeRangePreset = 'all' | 'today' | '7d' | '30d';
+export type ThemeMode = 'light' | 'dark';
 export type Density = 'compact' | 'comfy';
 export type SpanKind = 'turn' | 'llm' | 'tool' | 'subagent' | 'compact';
 export type ToolCategory =
@@ -628,6 +629,7 @@ export interface ViewerState {
   search: string;
   sourceFilter: string;
   timeRange: TimeRangePreset;
+  theme: ThemeMode;
   sortDir: SortDir;
   collapsedProjects: Set<string>;
   selectedId: string | null;

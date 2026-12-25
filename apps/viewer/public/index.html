@@ -1,9 +1,17 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AgentLens</title>
+  <script>
+    // Apply the persisted theme before first paint (default: light).
+    try {
+      document.documentElement.dataset.theme = localStorage.getItem('agentlens.theme') === 'dark' ? 'dark' : 'light';
+    } catch (e) {
+      document.documentElement.dataset.theme = 'light';
+    }
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -45,6 +53,7 @@
           <button class="tab" data-view="content" role="tab" title="Content Map · 内容地图">Content</button>
         </nav>
         <div class="appbar-right">
+          <button class="theme-toggle" id="theme-toggle" type="button" title="切换到暗色主题" aria-label="切换到暗色主题"><span class="theme-toggle-ico" aria-hidden="true">☾</span><span class="theme-toggle-label">暗色</span></button>
           <button class="icon-btn" id="copy-link" title="复制深链">⧉</button>
           <button class="icon-btn" id="open-bundle" title="下载 Trace Bundle (JSON)">{ }</button>
         </div>

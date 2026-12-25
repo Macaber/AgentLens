@@ -12,6 +12,7 @@ import {
   writeStoredTimeRange,
 } from './time-filter.ts';
 import type { StorageLike } from './time-filter.ts';
+import { nextTheme, readStoredTheme, writeStoredTheme } from './theme.ts';
 import type {
   CompressionGap,
   CompressionSeg,
@@ -28,6 +29,7 @@ import type {
   SpanDetail,
   Tokens,
   Turn,
+  ThemeMode,
   ViewName,
   ViewerState,
 } from './types.ts';
@@ -44,6 +46,7 @@ const state: ViewerState = {
   search: '',
   sourceFilter: 'all',
   timeRange: 'all',
+  theme: 'light',
   sortDir: 'desc',
   collapsedProjects: new Set<string>(),
   selectedId: null,
@@ -63,6 +66,26 @@ function safeLocalStorage(): StorageLike | null {
   } catch {
     return null;
   }
+}
+
+function renderThemeToggle(): void {
+  const btn = $('theme-toggle');
+  if (!btn) return;
+  const dark = state.theme === 'dark';
+  const ico = btn.querySelector('.theme-toggle-ico');
+  const label = btn.querySelector('.theme-toggle-label');
+  const title = dark ? '切换到浅色主题' : '切换到暗色主题';
+  if (ico) ico.textContent = dark ? '☀' : '☾';
+  if (label) label.textContent = dark ? '浅色' : '暗色';
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+}
+
+function setTheme(theme: ThemeMode, persist: boolean): void {
+  state.theme = theme;
+  document.documentElement.dataset.theme = theme;
+  if (persist) writeStoredTheme(safeLocalStorage(), theme);
+  renderThemeToggle();
 }
 
 const esc = (s: unknown): string =>
@@ -121,25 +144,27 @@ const midTruncate = (s: unknown, n: number): string => {
 const ICONS: Record<string, string> = { turn: '◆', llm: '✦', tool: '⚙', subagent: '⛓', compact: '⇲' };
 const SRC_LABEL: Record<string, string> = { claude: 'claude', dsh: 'dsh', antigravity: 'antigravity', bocomcode: 'bocomcode' };
 const SRC_TITLE: Record<string, string> = { claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Google Antigravity', bocomcode: 'BocomCode (opencode v2)' };
+// Theme-sensitive data colors reference CSS custom properties so the palette
+// switches instantly between light and dark without re-rendering views.
 const TOOL_COLOR: Record<string, string> = {
-  shell: '#f5a742',
-  file_read: '#2dd4bf',
-  file_edit: '#4ade80',
-  search: '#38bdf8',
-  web: '#60a5fa',
-  agent: '#f472b6',
-  skill: '#c084fc',
-  mcp: '#e879f9',
-  other: '#94a3b8',
+  shell: 'var(--c-shell)',
+  file_read: 'var(--c-read)',
+  file_edit: 'var(--c-edit)',
+  search: 'var(--c-search)',
+  web: 'var(--c-web)',
+  agent: 'var(--c-agent)',
+  skill: 'var(--c-skill)',
+  mcp: 'var(--c-mcp)',
+  other: 'var(--c-other)',
 };
 const CAT_COLOR: Record<string, string> = {
-  user: '#e2e8f0',
-  thinking: '#a78bfa',
-  text: '#7c8cff',
-  tool_use: '#22d3ee',
-  tool_result: '#94a3b8',
-  attachment: '#a3a3a3',
-  subagent: '#f472b6',
+  user: 'var(--c-user)',
+  thinking: 'var(--c-thinking)',
+  text: 'var(--c-text)',
+  tool_use: 'var(--c-tooluse)',
+  tool_result: 'var(--c-other)',
+  attachment: 'var(--c-attach)',
+  subagent: 'var(--c-agent)',
 };
 const CAT_LABEL: Record<string, string> = {
   user: '用户输入',
@@ -162,16 +187,12 @@ const TOOL_LABEL: Record<string, string> = {
   other: '其他',
 };
 
-const hexToRgba = (hex: string, a: number): string => {
-  const h = hex.replace('#', '');
-  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
-};
-
 // ---------------------------------------------------------------- boot
 
 async function boot(): Promise<void> {
   state.timeRange = readStoredTimeRange(safeLocalStorage());
+  state.theme = readStoredTheme(safeLocalStorage());
+  setTheme(state.theme, false);
   bindEvents();
   const res = await fetch('/api/health');
   const health = (await res.json()) as HealthResponse;
@@ -214,6 +235,7 @@ function bindEvents(): void {
     $('sort-btn').textContent = state.sortDir === 'desc' ? '最新在前 ↓' : '最早在前 ↑';
     renderSessionList();
   });
+  $('theme-toggle').addEventListener('click', () => setTheme(nextTheme(state.theme), true));
   $('refresh').addEventListener('click', async () => {
     await loadSessions();
     if (state.session) openSession(state.session.sessionId, { view: state.view, span: state.selectedId });
@@ -1504,7 +1526,7 @@ function renderContextCompose(): void {
   for (const [key, chars] of Object.entries(byCat)) {
     const [cat, sub] = key.split(':');
     const est = (chars / 4) * (convChars ? (convEst * scale) / (convChars / 4) : 0);
-    const color = cat === 'tool_result' ? TOOL_COLOR[sub] || TOOL_COLOR.other : CAT_COLOR[cat] || '#94a3b8';
+    const color = cat === 'tool_result' ? TOOL_COLOR[sub] || TOOL_COLOR.other : CAT_COLOR[cat] || 'var(--c-other)';
     const label = cat === 'tool_result' ? `工具输出 · ${TOOL_LABEL[sub] || sub || '其他'}` : CAT_LABEL[cat] || cat;
     seg2.push({ label, short: label.replace('工具输出 · ', ''), value: est, color, est: true });
     rows.push({ label, color, chars, est, cat });
@@ -1586,7 +1608,7 @@ function buildContentData(): void {
     const key = it.agentId ? 'subagent' : it.category;
     let c = cats.get(key);
     if (!c) {
-      c = { key, label: CAT_LABEL[key] || key, color: CAT_COLOR[key] || '#94a3b8', chars: 0, children: new Map(), items: [] };
+      c = { key, label: CAT_LABEL[key] || key, color: CAT_COLOR[key] || 'var(--c-other)', chars: 0, children: new Map(), items: [] };
       cats.set(key, c);
     }
     c.chars += it.chars;
@@ -1603,7 +1625,7 @@ function buildContentData(): void {
       const sub = it.category;
       let ch = c.children.get(sub);
       if (!ch) {
-        ch = { key: sub, label: CAT_LABEL[sub] || sub, color: CAT_COLOR[sub] || '#94a3b8', chars: 0 };
+        ch = { key: sub, label: CAT_LABEL[sub] || sub, color: CAT_COLOR[sub] || 'var(--c-other)', chars: 0 };
         c.children.set(sub, ch);
       }
       ch.chars += it.chars;
@@ -1745,7 +1767,7 @@ function renderTreemap(host: HTMLElement): void {
   const mkCell = (c: ContentCategoryNode, rect: Rect, isSub: boolean): HTMLElement => {
     const el = document.createElement('div');
     el.className = 'cm-cell' + (state.cm.category === (isSub ? c.key : c.key) && !isSub ? ' is-active' : '');
-    el.style.cssText = `left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;background:${hexToRgba(c.color, 0.18)};border-color:${hexToRgba(c.color, 0.45)}`;
+    el.style.cssText = `left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;background:color-mix(in srgb, ${c.color} 18%, transparent);border-color:color-mix(in srgb, ${c.color} 45%, transparent)`;
     if (rect.w > 74 && rect.h > 34) {
       el.innerHTML =
         `<div class="cm-cell-label">${esc(c.label)}</div>` +
@@ -1772,7 +1794,7 @@ function renderTreemap(host: HTMLElement): void {
         const ch = sc.ref;
         const el = document.createElement('div');
         el.className = 'cm-cell';
-        el.style.cssText = `left:${subRect.x + sc.x}px;top:${subRect.y + sc.y}px;width:${sc.w}px;height:${sc.h}px;background:${hexToRgba(ch.color, 0.2)};border-color:${hexToRgba(ch.color, 0.45)};padding:3px 5px`;
+        el.style.cssText = `left:${subRect.x + sc.x}px;top:${subRect.y + sc.y}px;width:${sc.w}px;height:${sc.h}px;background:color-mix(in srgb, ${ch.color} 20%, transparent);border-color:color-mix(in srgb, ${ch.color} 45%, transparent);padding:3px 5px`;
         if (sc.w > 60 && sc.h > 24) el.innerHTML = `<div class="cm-cell-sub">${esc(ch.label)} · ${fmtTok(ch.chars)}</div>`;
         el.dataset.tip = `<div class="tip-title">${esc(c.label)} · ${esc(ch.label)}</div><div class="tip-row"><span class="tip-k">字符</span><span class="tip-v">${ch.chars.toLocaleString()}</span></div><div class="tip-row"><span class="tip-k">≈tokens</span><span class="tip-v">${fmtEst(ch.tokens)}</span></div>`;
         el.addEventListener('click', (e) => {

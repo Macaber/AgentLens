@@ -13,6 +13,7 @@
     "apps/viewer/public/types.ts",
     "apps/viewer/public/call-stats.ts",
     "apps/viewer/public/time-filter.ts",
+    "apps/viewer/public/theme.ts",
     "apps/viewer/test/**/*.ts"
   ]
 }
