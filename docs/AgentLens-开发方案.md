@@ -227,7 +227,9 @@ Claude Code 的每个 turn 是一个独立 OTel trace（root = `claude_code.inte
 | `status` | enum | `ok` \| `error` \| `timeout` \| `cancelled` |
 | `turns_count` | int | turn 数 |
 | `llm_calls_count` | int | LLM 调用次数 |
-| `tool_calls_count` | int | 工具调用次数 |
+| `tool_calls_count` | int | 非 Skill 工具调用次数（Skill 单列） |
+| `skill_calls_count` | int | Skill 工具调用次数（与 `tool_calls_count` 互斥） |
+| `all_calls_count` | int | `tool_calls_count + skill_calls_count` |
 | `errors_count` | int | 错误数 |
 | `tokens` | object | `{input, output, cache_read, cache_write, reasoning}` |
 | `cost_usd` | float | 总成本；`cost_source` 标注来源 |
@@ -243,7 +245,7 @@ Claude Code 的每个 turn 是一个独立 OTel trace（root = `claude_code.inte
 | `otel_trace_id` / `root_span_id` | 对应的 OTel trace（Claude：`claude_code.interaction` 的 span） |
 | `user_prompt_digest` / `user_prompt_ref` | 明文受 gate 控制 |
 | `started_at` / `duration_ms` | |
-| `llm_calls_count` / `tool_calls_count` | |
+| `llm_calls_count` / `tool_calls_count` / `skill_calls_count` / `all_calls_count` | 口径同 Trace，互斥拆分 |
 | `tokens` / `cost_usd` | |
 | `status` / `error_ref` | |
 | `compaction` | bool：是否触发上下文压缩（Claude `compaction` 事件） |

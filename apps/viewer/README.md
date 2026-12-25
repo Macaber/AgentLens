@@ -30,6 +30,22 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 - 子代理：`~/.claude/projects/<encoded-cwd>/<sessionId>/subagents/agent-<agentId>.jsonl`（+ `agent-<agentId>.meta.json`）
 - 只读，不修改任何 transcript。
 
+## 调用统计口径（Trace 摘要 / 调用分布）
+
+统一从解析后的 `session.spans` 计算（含主会话与子代理树，每个可见的 tool span 只计一次），由 `public/call-stats.js` 同时供服务端与前端使用：
+
+- **Tool 调用（`toolCalls`）**：非 Skill 的 tool span 数量；与 Skill 互斥，不含 Skill。
+- **Skill 调用（`skillCalls`）**：仅实际 Skill tool span（`toolCategory === 'skill'` 或 toolName 为 `Skill`/`skill`）计入 Skill activation；slash command、skill catalog/attachment 等不计入。
+- **合计（`allCalls`）**：`toolCalls + skillCalls`，UI 中明确标注 `= Tool + Skill`。
+- **工具分布（`byTool`）**：按真实 `toolName` 聚合非 Skill 工具；名称缺失/空白统一记为 `unknown`，不丢调用。Skill 不在 `byTool` 里，单独计数。
+- 同一份 `callStats` 同时驱动 Trace 摘要卡片、调用分布条、筛选 chips（`工具` = 非 Skill，`Skill` = 单独计数）和时间线过滤，因此数字与时间线记录一致。
+- **来源差异**：
+  - Claude Code：`tool_use` block 的 `name`；缺失记 `unknown`；Skill 为 `Skill`；子代理来自 sidecar transcript。
+  - OpenCode（BocomCode / opencode v2）：`session_part`（`type = 'tool'`）的 `data.name`；缺失原先是 `tool`，现统一为 `unknown`；`skill` / `skill_load` 归为 Skill；子会话按 `session_v2.parent_id` 合并。
+  - Antigravity：protobuf step 的 `f5.4` call record 的 `name`；缺失记 `unknown`；当前解析器将名称包含 `skill` 的工具归为 Skill（口径比 Claude/dsh 更宽）；子会话按 `parent_conversation_id` 合并。
+  - DeepSeek Harness（dsh）：`tool/call` 的 `name`；缺失记 `unknown`；`skill` 精确匹配归为 Skill；子会话按 `parentSession` 合并。
+- 修复了子代理合并后 `stats.toolCalls` / `stats.llmCalls` / `stats.toolErrors` 仍只算主会话的问题；`turn.toolCount`（非 Skill）与 `turn.skillCount`（Skill）也从统一 spans 重算。
+
 ### 从本地数据里确认到的字段（2026-12-25，Claude Code 2.1.353）
 
 | 我们需要的 | transcript 里的来源 |
@@ -120,9 +136,12 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 
 `/api/session/:id` 新增字段：
 
+- `callStats`: `{ toolCalls, skillCalls, allCalls, byTool[{ name, count }] }`（见「调用统计口径」；`toolCalls` 不含 Skill，`allCalls = toolCalls + skillCalls`，缺失名称归入 `unknown`）
 - `contextShape`: `{ shapeHash, systemChars, systemBlocks[{chars,preview}], tools[{name,chars,descChars}], toolsChars, toolsCount }`
 - `contentIndex`: `[{ spanId, category: user|thinking|text|tool_use|tool_result|attachment, subcategory, chars, ts, label }]`
 - LLM span `detail` 增加 `maxTokens / betas / thinkingChars / textChars / toolUseChars`；tool span `detail` 增加 `inputChars / outputChars`。
+- `stats` 增加 `skillCalls / allCalls`，`stats.toolCalls` 为非 Skill 工具调用（含子代理树）；`turns[]` 增加 `skillCount`，`turn.toolCount` 为非 Skill 工具调用。
+- `/api/session/:id/bundle` 的 `trace` / `turns` 增加 `skill_calls_count`、`all_calls_count`；`tool_calls_count` 为非 Skill 工具调用。
 
 ## 文件
 
@@ -133,8 +152,12 @@ apps/viewer/
 ├── lib/dsh.mjs                # DeepSeek Harness session 解析（映射到同一套 session 模型）
 ├── lib/antigravity.mjs        # Antigravity conversation 解析（SQLite + protobuf wire 解码）
 ├── lib/bocomcode.mjs          # BocomCode 解析（SQLite JSON，opencode v2 结构）
-└── public/{index.html,styles.css,app.js}   # 单页，无构建步骤
+├── public/call-stats.js       # 调用统计口径（浏览器 + Node 共用）
+├── public/{index.html,styles.css,app.js}   # 单页，无构建步骤
+└── test/*.test.mjs            # node:test 解析/统计测试（合成 fixture，不读取用户会话）
 ```
+
+测试：`npm test`（Node ≥ 22，使用内置 `node:test` 与 `node:sqlite`；测试数据在系统临时目录生成，不提交任何 trace/data）。
 
 ## 已知限制 / 下一步
 

@@ -91,11 +91,12 @@
 
 ## D. Trace 视图
 
+- **摘要区**：metric 卡片含「工具调用」（非 Skill，`不含 Skill`）与「Skill 调用」（单列，副行注明 `合计 N 次 = Tool + Skill`）；下方为紧凑的**调用分布**条：左侧汇总 `Tool N（不含 Skill）· Skill N（单独计数）· 合计 N = Tool + Skill`，右侧按真实 toolName 列出非 Skill 工具的 pill 计数（缺失名称显示 `unknown`，虚线弱提示）；Skill 不出现在工具分布中，保持口径互斥。
 - 行高 24px（Turn 28px）；缩进 16px/级 + 竖向参考线（`.tl-label::before` 用 `repeating-linear-gradient` + `--depth` 变量）。
 - 行结构：`图标 + 名称/副行 + 右侧 耗时/token`；工具副行 = 分类 + 入参摘要；LLM 副行 = stop_reason + prompt。
 - Bar：LLM 渐变高光；工具纯色按类别；子代理区间底 + 边框；Turn 上下虚线 + 左实线（不画满框）；压缩 = 2px 竖线；错误 = 行右侧红条 + 图标变红（不用 outline）。
 - 轴：28px，刻度线 + 贯穿网格（`.tl-grid` 用 repeating-gradient，按 tick 间距）；空闲折叠后 gap 显示为 `⏸ 2.4m` 标签（最多 10 个，防重叠），tooltip 给区间。
-- 控件：筛选 chips（全部/LLM/工具/Bash/子代理/压缩/错误）、压缩空闲、缩放、适应、密度（紧凑/舒适）。
+- 控件：筛选 chips（全部/LLM/工具（非 Skill）/Skill/Bash/子代理/压缩/错误）、压缩空闲、缩放、适应、密度（紧凑/舒适）。
 - 详情抽屉：badges → 3 个 KPI → `.dsec` 卡片（Token 构成 / 请求 / Thinking / 输出 / 入参 / 输出 / stderr），长文本默认折叠（`展开全部`），底部动作（在 Context / Content Map / Trace 中定位）。
 
 ## E. Context Window 视图
@@ -147,11 +148,11 @@
 | Shell | `.appbar` `.crumb` `.meta-strip` `.view` `.view-sub` `.view-scroll` |
 | 导航 | `.tabs` `.tab` `.segmented` `.seg` `.icon-btn` |
 | 侧栏 | `.session-item` `.si-title` `.si-meta` `.si-bar` `.si-num` `.si-dot-err` |
-| Metric | `.metric-strip` `.metric` `.metric-k/v/s` |
+| Metric | `.metric-strip` `.metric` `.metric-k/v/s` `.call-dist*` `.call-pill*` |
 | Trace | `.timeline` `.tl-axis` `.tl-tick` `.tl-gap-label` `.tl-grid` `.tl-row.kind-*` `.tl-label` `.tl-text` `.tl-name` `.tl-sub` `.tl-meta` `.tl-bar.*` `.tl-legend` |
 | 详情 | `.detail-kpis` `.dsec` `.kv` `.tok-table` `.block-head` `.detail-actions` |
 | Context | `.ctx-chart` `.ctx-svg` `.ctx-bar-group` `.ctx-limit-line` `.ctx-compact-band` `.ctx-lower` `.stackbar` `.tbl` `.fixed-row` `.tool-bar-row` |
 | Content | `.cm-toolbar` `.cm-treemap` `.cm-cell` `.cm-fixed` `.cm-side` `.cm-row` `.cm-bars` |
 | 浮层 | `.tip` `.toast` `.skeleton` `.empty` `.placeholder` |
 
-数据契约（`/api/session/:id` 新增字段）：`contextShape{shapeHash,systemChars,systemBlocks,tools[],toolsChars,toolsCount}`、`contentIndex[{spanId,category,subcategory,chars,ts,label}]`；LLM span 的 `detail` 增加 `maxTokens/betas/thinkingChars/textChars/toolUseChars`。
+数据契约（`/api/session/:id` 新增字段）：`callStats{toolCalls,skillCalls,allCalls,byTool[{name,count}]}`（`toolCalls` 不含 Skill，`allCalls = toolCalls + skillCalls`，缺失工具名归 `unknown`；`stats` 与 `turns[]` 同步暴露 `skillCalls/allCalls/skillCount`）、`contextShape{shapeHash,systemChars,systemBlocks,tools[],toolsChars,toolsCount}`、`contentIndex[{spanId,category,subcategory,chars,ts,label}]`；LLM span 的 `detail` 增加 `maxTokens/betas/thinkingChars/textChars/toolUseChars`。
