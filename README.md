@@ -18,26 +18,31 @@ AgentLens 是面向 Coding Agent 的本地优先可观测项目。当前仓库**
 | Eval Runner、graders、A/B、回归门禁、CI 工作流 | **未实现**；当前只有 dataset Schema 与方案 |
 | AI 诊断 / 根因分析 / 自动修复 | **未实现** |
 | Go 后端 / 单二进制分发 | **未实现** |
-| 自动化测试 | **已提供**解析与调用统计测试（`npm test`，基于 `node:test`）；CI 配置未包含 |
+| 自动化测试与类型检查 | **已提供**：解析/调用统计测试（`npm test`，基于 `node:test`）、严格 TypeScript 类型检查（`npm run typecheck`）与 GitHub Actions CI（`.github/workflows/ci.yml`） |
 
 ## 快速开始（本地 Viewer）
 
 ### 运行要求
 
-- Viewer 只使用 Node.js 内置模块（`node:http`、`node:fs`、`node:sqlite`、`node:zlib` 等），**没有第三方运行时依赖，也没有前端构建步骤**。
-- `package.json` 未声明 `dependencies` 或 `engines`。请使用同时支持 `node:sqlite` 和 `zlib.zstdDecompressSync` 的 Node.js 运行时；前者由 Antigravity 适配器使用，后者由 dsh 适配器在读取 `.zstd` 会话时使用。
+- Viewer 运行时只使用 Node.js 内置模块（`node:http`、`node:fs`、`node:sqlite`、`node:zlib` 等），**没有第三方运行时依赖，前端也没有框架或 bundler**。
+- 需要 Node.js **≥ 22.18**（推荐 Node 26）：Node 端直接利用原生 TypeScript 类型擦除运行 `.ts`；需要 `node:sqlite` 与 `zlib.zstdDecompressSync`。`package.json` 通过 `engines` 声明了版本要求。
+- 开发依赖只有 `typescript` 与 `@types/node`。浏览器端由 `tsc`（`npm run build`）编译到 `apps/viewer/public/dist/`，该目录不提交；`npm start` / `npm run dev` 会自动先构建。
 - 启动后访问 <http://127.0.0.1:8787>。
 
 ### 启动命令
 
 ```bash
-# 等价于 npm start
-npm run dev
+npm ci                 # 安装 devDependencies（typescript、@types/node）
 
-# 或直接运行，指定端口和 Claude Code transcript 根目录
-node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
+# 自动编译浏览器端并启动（等价于 npm run dev）
+npm start
 
-# 运行解析器与调用统计测试（合成 fixture，不读取用户会话）
+# 或分步运行
+npm run build          # 浏览器端编译到 apps/viewer/public/dist/
+node apps/viewer/server.ts --port 8787 --projects ~/.claude/projects
+
+# 类型检查与测试（测试使用合成 fixture，不读取用户会话）
+npm run typecheck
 npm test
 ```
 
@@ -148,18 +153,18 @@ npm test
 - Claude Code 的输入新增消息依赖 `api-request-blob` 落盘，部分 blob 缺失时只能显示缺失计数；子代理关联和未计入的 attachment 见上文。
 - Trace Bundle 只完成了 Claude Code 语义下的导出；非 Claude 来源、子代理的 Bundle 语义未标准化。
 - 会话列表每次请求实时解析；Antigravity 冷启动要扫描并解码本地 SQLite 库，会话量大时可能变慢，尚无落盘索引。
-- 仓库当前没有 CI workflow 或发布构建配置；本地已有 `npm test` 覆盖解析器与调用统计。
+- 仓库提供本地 CI workflow（`.github/workflows/ci.yml`），运行 `npm run typecheck`、`npm test`、schema JSON 校验、浏览器端构建与 server 冒烟检查；`examples/` 被 gitignore，不存在时跳过示例 payload 的 `npm run validate`。
 
 ## Roadmap / TODO（均未实现）
 
 以下条目来自 [`docs/AgentLens-开发方案.md`](docs/AgentLens-开发方案.md) 或项目规划，**当前没有实现，不应作为现有功能使用**：
 
 - **AI 诊断**：基于 trace 的 AI 根因分析、问题解释、修复建议或自动修复；当前没有任何模型调用、诊断接口或相关 UI。
-- **Go 后端**：Go 实现的 API/CLI 或单二进制分发；当前后端只有 Node.js 的 `apps/viewer/server.mjs`。
+- **Go 后端**：Go 实现的 API/CLI 或单二进制分发；当前后端只有 Node.js 的 `apps/viewer/server.ts`。
 - **OTel / ClickHouse 数据链路**：OTel Collector、ClickHouse 存储、normalizer、`agentlens` CLI 与 OpenCode 插件。
 - **Eval**：dataset 执行器、rule / LLM judge / trajectory grader、评测报告与 A/B 实验；当前只有 `schemas/dataset.schema.json` 的数据格式定义和方案。
-- **CI 与回归门禁**：`agentlens gate`、baseline 管理、GitHub Actions / GitLab CI 集成；当前没有 workflow 或 gate 代码。
-- **测试与回归保障**：现有解析器 fixture 测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode 与调用统计；端到端测试和 CI 仍待补齐。
+- **CI 与回归门禁**：`agentlens gate`、baseline 管理、评测回归门禁尚未实现；现有 GitHub Actions 只运行 typecheck、测试、schema 语法校验与 viewer 冒烟检查。
+- **测试与回归保障**：现有解析器 fixture 测试（`npm test`）已覆盖 Claude Code / dsh / Antigravity / BocomCode 与调用统计；CI 已接入 typecheck/test/build/冒烟，端到端测试仍待补齐。
 - **性能与扩展**：会话索引/落盘缓存、Antigravity 冷启动优化、更多 agent 适配器（如在官方 OpenCode 之上的插件）、跨来源对比和正式产品页面。
 - **Bundle 统一**：为非 Claude 来源与子代理完善符合 `schemas/trace.schema.json` 的导出语义。
 
@@ -175,24 +180,31 @@ npm test
 | [`docs/viewer-design-spec.md`](docs/viewer-design-spec.md) | Viewer 的视觉与交互设计规格 |
 | [`docs/AgentLens-开发方案.md`](docs/AgentLens-开发方案.md) | 项目整体方案评审稿（包含尚未实现的采集、存储、Eval、A/B、CI 设计与 M0–M4 里程碑） |
 
-`package.json` 提供 `validate` 脚本用于校验 Trace Bundle 与 dataset 示例（按 `schemas/README.md` 使用 ajv CLI）。注意 `examples/` 目录当前被 `.gitignore` 排除，不在 Git 跟踪中；脚本运行前需要本地已有对应示例文件。
+`package.json` 提供 `typecheck` / `build` / `test` / `start` 脚本；`validate` 脚本用于校验 Trace Bundle 与 dataset 示例（按 `schemas/README.md` 使用 ajv CLI）。注意 `examples/` 目录当前被 `.gitignore` 排除，不在 Git 跟踪中；脚本运行前需要本地已有对应示例文件。
 
 ## 目录结构
 
 ```text
 AgentLens/
 ├── apps/viewer/
-│   ├── server.mjs                 # Node 内置模块 HTTP server：静态页 + JSON API
+│   ├── server.ts                  # Node 内置模块 HTTP server：静态页 + JSON API（Node 原生 TS 运行）
 │   ├── lib/
-│   │   ├── transcript.mjs         # Claude Code transcript 解析、归一化与 Bundle
-│   │   ├── dsh.mjs                # DeepSeek Harness 会话解析
-│   │   ├── antigravity.mjs        # Antigravity SQLite + protobuf 解析
-│   │   └── bocomcode.mjs          # BocomCode SQLite 解析
-│   ├── public/{index.html,styles.css,app.js,call-stats.js}  # 无构建步骤的单页前端与共享统计口径
-│   └── test/                      # node:test 解析/统计测试（合成 fixture）
+│   │   ├── transcript.ts          # Claude Code transcript 解析、归一化与 Bundle
+│   │   ├── dsh.ts                 # DeepSeek Harness 会话解析
+│   │   ├── antigravity.ts         # Antigravity SQLite + protobuf 解析
+│   │   └── bocomcode.ts           # BocomCode SQLite 解析
+│   ├── public/
+│   │   ├── types.ts               # Node/浏览器共享类型契约（仅类型）
+│   │   ├── call-stats.ts          # 调用统计口径（浏览器 + Node 共用）
+│   │   ├── app.ts                 # 单页前端源码（零框架）
+│   │   ├── {index.html,styles.css}
+│   │   └── dist/                  # tsc 编译产物（gitignored，npm run build / start 生成）
+│   └── test/*.test.ts             # node:test 解析/统计测试（合成 fixture）
+├── .github/workflows/ci.yml       # typecheck / test / schema / build / server 冒烟
 ├── schemas/                       # JSON Schema Draft 2020-12
 ├── docs/                          # 方案与 Viewer 设计规格
-├── package.json                   # dev / start / test / validate 脚本；无第三方依赖
+├── tsconfig.{base,node,browser}.json
+├── package.json                   # build / typecheck / start / dev / test / validate；无运行时依赖
 └── LICENSE
 ```
 

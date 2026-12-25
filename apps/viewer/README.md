@@ -6,13 +6,27 @@ M0 阶段的「先跑通」形态：**不接 Collector、不写 ClickHouse**，�
 
 ## 启动
 
+需要 Node.js ≥ 22.18（推荐 26；Node 原生 TS 类型擦除 + `node:sqlite` + `zstd`）。
+
 ```bash
-npm run dev            # = node apps/viewer/server.mjs
+npm ci                 # 安装 typescript、@types/node
+npm start              # 自动构建浏览器端，然后运行 server.ts
 # 或
-node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
+npm run build && node apps/viewer/server.ts --port 8787 --projects ~/.claude/projects
+
+# 开发检查
+npm run typecheck
+npm test
 ```
 
 打开 http://127.0.0.1:8787 。环境变量：`PORT`、`HOST`、`CLAUDE_PROJECTS_DIR`、`DSH_SESSIONS_DIR`（默认 `~/.dsh/sessions`）、`ANTIGRAVITY_DIR`（默认 `~/.gemini/antigravity`）、`BOCOMCODE_DATA_DIR`（默认 `~/.bocomcode/work/data`）。
+
+## TypeScript 结构
+
+- **Node 端**（`server.ts`、`lib/*.ts`、`test/*.test.ts`）由 Node 原生类型擦除直接运行，使用显式 `.ts` 扩展名导入，无需编译到 dist。
+- **浏览器端**（`public/app.ts`、`public/call-stats.ts`、`public/types.ts`）由 `tsc -p tsconfig.browser.json` 编译到 `public/dist/`，不引入 bundler；`index.html` 通过 `/dist/app.js` 加载，`npm start` / `npm run dev` 会自动先构建。`public/dist/` 已被 gitignore，不提交构建产物。
+- `public/types.ts` 是 Node 与浏览器共用的纯类型契约（统一 session/span、API 响应、前端状态与调用统计），Node 侧通过 `import type` 引用，不产生运行时依赖。
+- `tsconfig.base.json` 开启严格模式（`strict`、`noUnusedLocals`、`noImplicitReturns`、`verbatimModuleSyntax`、`erasableSyntaxOnly` 等）；`npm run typecheck` 同时检查 Node 与浏览器两套配置。
 
 ## 三个视图
 
@@ -32,7 +46,7 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 
 ## 调用统计口径（Trace 摘要 / 调用分布）
 
-统一从解析后的 `session.spans` 计算（含主会话与子代理树，每个可见的 tool span 只计一次），由 `public/call-stats.js` 同时供服务端与前端使用：
+统一从解析后的 `session.spans` 计算（含主会话与子代理树，每个可见的 tool span 只计一次），由 `public/call-stats.ts` 同时供服务端与前端使用（共享类型见 `public/types.ts`）：
 
 - **Tool 调用（`toolCalls`）**：非 Skill 的 tool span 数量；与 Skill 互斥，不含 Skill。
 - **Skill 调用（`skillCalls`）**：仅实际 Skill tool span（`toolCategory === 'skill'` 或 toolName 为 `Skill`/`skill`）计入 Skill activation；slash command、skill catalog/attachment 等不计入。
@@ -68,7 +82,7 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 
 - 会话：`~/.dsh/sessions/<encoded-cwd>/<sessionId>/session.v4.jsonl.zstd`（zstd 压缩的 JSONL，Node 内置 `zlib.zstdDecompressSync` 解压）
 - 子代理：独立的 session 文件，首行 `session.parentSession` 指向父会话且 `origin: "subagent"`（`delegationDepth: 1`）；名字取自父会话的 `team/member` 或子会话的 `subagent/descriptor`。另有 `isSeeded: true` 的分支会话（`delegationDepth: 0`、无 `origin`）——它是被 seed 出来的独立会话，不算子代理，照常出现在列表里
-- 适配器：`lib/dsh.mjs`，输出与 Claude 解析器同一套 session 模型（`turns / spans / errors / subagents / contextShape / contentIndex`），侧栏带 `dsh` 标记
+- 适配器：`lib/dsh.ts`，输出与 Claude 解析器同一套 session 模型（`turns / spans / errors / subagents / contextShape / contentIndex`），侧栏带 `dsh` 标记
 
 | 我们需要的 | dsh 事件里的来源 |
 |---|---|
@@ -89,7 +103,7 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 - 数据根：`~/.gemini/antigravity`（桌面版）和 `~/.gemini/antigravity-cli`（CLI，自动探测）
 - 会话列表：每个根下的 `conversation_summaries.db`（conversation_id / title / preview / step_count / workspace_uris / agent_name / parent_conversation_id / nesting_depth / last_modified_time），**并直接扫描 `conversations/*.db`**——摘要表里没有的库也会列出来；0 步的空库跳过
 - 每个会话：`conversations/<conversationId>.db`（SQLite：`steps` 表，`step_payload` / `metadata` / `error_details` 为 protobuf blob；`gen_metadata` 里有模型名；无摘要行时 workspace 从 `trajectory_metadata_blob` 里的 `file://` URI 取）
-- 适配器：`lib/antigravity.mjs`，自带一个无 schema 的 protobuf wire-format 解码器（Node 内置 `node:sqlite`），输出同一套 session 模型
+- 适配器：`lib/antigravity.ts`，自带一个无 schema 的 protobuf wire-format 解码器（Node 内置 `node:sqlite`），输出同一套 session 模型
 - 子代理：`parent_conversation_id` 非空 + `agent_name` 非空（`nesting_depth: 1`），作为 subagent span 合并进父会话；列表里不单列
 
 | 我们需要的 | 来源 |
@@ -111,7 +125,7 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
   - `session_v2`：会话（id / parent_id / directory / title / version / agent / model / cost / tokens_input|output|reasoning|cache_read|cache_write / time_created / time_updated）
   - `session_message`：消息（`user` / `assistant` / `synthetic` / `system` / `idle` / `model-switched` / `agent-switched`）
   - `session_part`：挂在消息上的 part（`reasoning` / `text` / `tool`）
-- 适配器：`lib/bocomcode.mjs`，输出同一套 session 模型；侧栏标记 `bocomcode`
+- 适配器：`lib/bocomcode.ts`，输出同一套 session 模型；侧栏标记 `bocomcode`
 
 | 我们需要的 | 来源 |
 |---|---|
@@ -147,17 +161,20 @@ node apps/viewer/server.mjs --port 8787 --projects ~/.claude/projects
 
 ```
 apps/viewer/
-├── server.mjs                 # 零依赖 HTTP server（静态页 + JSON API；Claude + dsh 两路数据源）
-├── lib/transcript.mjs         # Claude Code transcript 解析 + 归一化 + Trace Bundle 导出
-├── lib/dsh.mjs                # DeepSeek Harness session 解析（映射到同一套 session 模型）
-├── lib/antigravity.mjs        # Antigravity conversation 解析（SQLite + protobuf wire 解码）
-├── lib/bocomcode.mjs          # BocomCode 解析（SQLite JSON，opencode v2 结构）
-├── public/call-stats.js       # 调用统计口径（浏览器 + Node 共用）
-├── public/{index.html,styles.css,app.js}   # 单页，无构建步骤
-└── test/*.test.mjs            # node:test 解析/统计测试（合成 fixture，不读取用户会话）
+├── server.ts                  # 零依赖 HTTP server（静态页 + JSON API；Node 原生 TS 运行）
+├── lib/transcript.ts          # Claude Code transcript 解析 + 归一化 + Trace Bundle 导出
+├── lib/dsh.ts                 # DeepSeek Harness session 解析（映射到同一套 session 模型）
+├── lib/antigravity.ts         # Antigravity conversation 解析（SQLite + protobuf wire 解码）
+├── lib/bocomcode.ts           # BocomCode 解析（SQLite JSON，opencode v2 结构）
+├── public/types.ts            # Node/浏览器共享类型契约（仅类型）
+├── public/call-stats.ts       # 调用统计口径（浏览器 + Node 共用）
+├── public/{index.html,styles.css}
+├── public/app.ts              # 单页前端源码（零框架）
+├── public/dist/               # tsc 编译产物（gitignored，npm run build 生成）
+└── test/*.test.ts             # node:test 解析/统计测试（合成 fixture，不读取用户会话）
 ```
 
-测试：`npm test`（Node ≥ 22，使用内置 `node:test` 与 `node:sqlite`；测试数据在系统临时目录生成，不提交任何 trace/data）。
+测试与检查：`npm run typecheck`、`npm test`（Node ≥ 22.18，使用内置 `node:test` 与 `node:sqlite`；测试数据在系统临时目录生成，不提交任何 trace/data）；CI 见仓库根目录 `.github/workflows/ci.yml`。
 
 ## 已知限制 / 下一步
 
