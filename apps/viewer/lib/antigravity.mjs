@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
 
 const truncate = (s, n = 4000) => {
   if (typeof s !== 'string') return '';
@@ -352,6 +353,7 @@ function buildSession(conv, { db }) {
       durationMs: 0,
       llmCount: 0,
       toolCount: 0,
+      skillCount: 0,
       tokens: zeroTokens(),
       errors: 0,
     };
@@ -458,17 +460,18 @@ function buildSession(conv, { db }) {
         args = { raw: rec.call.argsRaw };
       }
       const argsText = typeof rec.call.argsRaw === 'string' ? rec.call.argsRaw : JSON.stringify(args);
-      const category = classifyStepTool(rec.call.name);
+      const toolName = normalizeToolName(rec.call.name);
+      const category = classifyStepTool(toolName);
       const summary = summarizeArgs(args);
       const output = rec.text || '';
       spans.push({
         id: spanId,
         parentId: `turn-${curTurn}`,
         kind: 'tool',
-        toolName: rec.call.name,
+        toolName,
         toolCategory: category,
-        name: rec.call.name,
-        label: `${rec.call.name}${summary ? ` · ${truncate(summary, 80)}` : ''}`,
+        name: toolName,
+        label: `${toolName}${summary ? ` · ${truncate(summary, 80)}` : ''}`,
         startTs,
         endTs,
         durationMs: Math.max(0, endTs - startTs),
@@ -476,7 +479,7 @@ function buildSession(conv, { db }) {
         turnIndex: curTurn,
         isError: false,
         detail: {
-          toolName: rec.call.name,
+          toolName,
           category,
           toolUseId: callId,
           durationMs: Math.max(0, endTs - startTs),
@@ -493,8 +496,8 @@ function buildSession(conv, { db }) {
       });
       const t = turns[curTurn];
       t.toolCount++;
-      contentIndex.push({ spanId, category: 'tool_result', subcategory: category, chars: output.length, ts: endTs, label: `${rec.call.name}${summary ? ` · ${truncate(summary, 60)}` : ''}` });
-      contentIndex.push({ spanId, category: 'tool_use', subcategory: null, chars: argsText.length, ts: startTs, label: `${rec.call.name} args` });
+      contentIndex.push({ spanId, category: 'tool_result', subcategory: category, chars: output.length, ts: endTs, label: `${toolName}${summary ? ` · ${truncate(summary, 60)}` : ''}` });
+      contentIndex.push({ spanId, category: 'tool_use', subcategory: null, chars: argsText.length, ts: startTs, label: `${toolName} args` });
       if (lastLlmSpan) {
         lastLlmSpan.detail.toolUses++;
         lastLlmSpan.detail.toolUseIds.push(callId);
@@ -508,7 +511,7 @@ function buildSession(conv, { db }) {
           turnIndex: curTurn,
           ts: endTs,
           toolUseId: callId,
-          toolName: rec.call.name,
+          toolName,
           message: rec.error,
         });
         t.errors++;
@@ -535,7 +538,7 @@ function buildSession(conv, { db }) {
   const endTs = Math.max(...turns.map((t) => t.endTs), ...spans.map((s) => s.endTs || 0), startTs);
   const title = conv.title || truncate((turns.find((t) => t.kind === 'user')?.prompt || sessionId).replace(/\s+/g, ' ').trim(), 60);
 
-  return {
+  const session = {
     sessionId,
     title,
     project: cwd,
@@ -566,6 +569,9 @@ function buildSession(conv, { db }) {
     contentIndex,
     source: 'antigravity',
   };
+  applyCallStats(session);
+  syncTurnCallCounts(session);
+  return session;
 }
 
 function readModelsFromDb(db) {
@@ -672,5 +678,7 @@ export function parseAntigravityConversation(file, { conv, children = [] } = {})
   }
   session.stats.subagents = session.subagents.length;
   session.stats.errors = session.errors.length;
+  applyCallStats(session);
+  syncTurnCallCounts(session);
   return session;
 }

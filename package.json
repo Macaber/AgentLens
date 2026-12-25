@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "node apps/viewer/server.mjs",
     "start": "node apps/viewer/server.mjs",
+    "test": "node --test apps/viewer/test/*.test.mjs",
     "validate": "npx --yes ajv-cli@5 validate --spec=draft2020 --strict=false -s schemas/trace.schema.json -r schemas/common.schema.json -d examples/schemas/trace.bundle.example.json && npx --yes ajv-cli@5 validate --spec=draft2020 --strict=false -s schemas/dataset.schema.json -r schemas/common.schema.json -d examples/datasets/coding-core/1/items.json"
   }
 }

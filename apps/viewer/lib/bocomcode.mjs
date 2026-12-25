@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
 
 const truncate = (s, n = 4000) => {
   if (typeof s !== 'string') return '';
@@ -156,6 +157,7 @@ function buildSession(db, sid) {
       durationMs: 0,
       llmCount: 0,
       toolCount: 0,
+      skillCount: 0,
       tokens: zeroTokens(),
       errors: 0,
     };
@@ -271,7 +273,8 @@ function buildSession(db, sid) {
       const st = pd.state || {};
       const inputObj = st.input || {};
       const inputFull = truncate(JSON.stringify(inputObj, null, 2), 8000);
-      const inputSummary = summarizeInput(pd.name, inputObj);
+      const toolName = normalizeToolName(pd.name);
+      const inputSummary = summarizeInput(toolName, inputObj);
       const output = partText(pd);
       const errMsg = partError(pd);
       const isError = st.status === 'error' || !!errMsg;
@@ -280,15 +283,15 @@ function buildSession(db, sid) {
       const pEnd = Math.max(pt.completed ?? pt.ran ?? p.time_updated ?? pStart, pStart);
       const callId = toolCallIdOf(tp);
       const tspanId = `tool-${callId}`;
-      const category = classifyTool(pd.name);
+      const category = classifyTool(toolName);
       spans.push({
         id: tspanId,
         parentId: `turn-${curTurn}`,
         kind: 'tool',
-        toolName: pd.name || 'tool',
+        toolName,
         toolCategory: category,
-        name: pd.name || 'tool',
-        label: `${pd.name || 'tool'}${inputSummary ? ` · ${truncate(inputSummary, 80)}` : ''}`,
+        name: toolName,
+        label: `${toolName}${inputSummary ? ` · ${truncate(inputSummary, 80)}` : ''}`,
         startTs: pStart,
         endTs: pEnd,
         durationMs: Math.max(0, pEnd - pStart),
@@ -296,7 +299,7 @@ function buildSession(db, sid) {
         turnIndex: curTurn,
         isError,
         detail: {
-          toolName: pd.name || 'tool',
+          toolName,
           category,
           toolUseId: callId,
           durationMs: Math.max(0, pEnd - pStart),
@@ -313,8 +316,8 @@ function buildSession(db, sid) {
       });
       turn.toolCount++;
       llmSpan.detail.toolUseChars += JSON.stringify(inputObj).length;
-      contentIndex.push({ spanId: tspanId, category: 'tool_use', subcategory: null, chars: JSON.stringify(inputObj).length, ts: pStart, label: `${pd.name || 'tool'} args` });
-      contentIndex.push({ spanId: tspanId, category: 'tool_result', subcategory: category, chars: output.length, ts: pEnd, label: `${pd.name || 'tool'}${inputSummary ? ` · ${truncate(inputSummary, 60)}` : ''}` });
+      contentIndex.push({ spanId: tspanId, category: 'tool_use', subcategory: null, chars: JSON.stringify(inputObj).length, ts: pStart, label: `${toolName} args` });
+      contentIndex.push({ spanId: tspanId, category: 'tool_result', subcategory: category, chars: output.length, ts: pEnd, label: `${toolName}${inputSummary ? ` · ${truncate(inputSummary, 60)}` : ''}` });
       if (isError) {
         errors.push({
           errorId: `err-${callId}`,
@@ -323,7 +326,7 @@ function buildSession(db, sid) {
           turnIndex: curTurn,
           ts: pEnd,
           toolUseId: callId,
-          toolName: pd.name || 'tool',
+          toolName,
           message: truncate(errMsg || 'tool error', 500),
         });
         turn.errors++;
@@ -350,7 +353,7 @@ function buildSession(db, sid) {
   const title = srow.title || truncate((turns.find((t) => t.kind === 'user')?.prompt || sid).replace(/\s+/g, ' ').trim(), 60);
   const costUsd = typeof srow.cost === 'number' ? srow.cost : null;
 
-  return {
+  const session = {
     sessionId: sid,
     title,
     project: srow.directory || null,
@@ -381,6 +384,9 @@ function buildSession(db, sid) {
     contentIndex,
     source: 'bocomcode',
   };
+  applyCallStats(session);
+  syncTurnCallCounts(session);
+  return session;
 }
 
 /** Parse one bocomcode session, merging child sessions (parent_id) as subagent spans. */
@@ -466,6 +472,8 @@ export function parseBocomcodeSession(dataDir, sessionId) {
     }
     session.stats.subagents = session.subagents.length;
     session.stats.errors = session.errors.length;
+    applyCallStats(session);
+    syncTurnCallCounts(session);
   } finally {
     db.close();
   }

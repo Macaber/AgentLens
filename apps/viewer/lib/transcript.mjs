@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { normalizeToolName, computeCallStats, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const sha256digest = (s) => `sha256:${sha256(s)}`;
@@ -303,7 +304,7 @@ export function parseEntries(entries) {
           if (b.type === 'tool_use' && b.id) {
             llm.toolUseIds.push(b.id);
             llm.toolUseChars += JSON.stringify(b.input ?? {}).length;
-            toolUses.push({ id: b.id, name: b.name || 'unknown', input: b.input ?? {}, ts, requestKey: key });
+            toolUses.push({ id: b.id, name: normalizeToolName(b.name), input: b.input ?? {}, ts, requestKey: key });
           }
         }
         break;
@@ -484,6 +485,7 @@ export function parseSessionFile(file, { projectDir } = {}) {
       durationMs: 0,
       llmCount: 0,
       toolCount: 0,
+      skillCount: 0,
       tokens: zeroTokens(),
       errors: 0,
     };
@@ -794,11 +796,13 @@ export function parseSessionFile(file, { projectDir } = {}) {
     cost,
     stats: {
       turns: turns.length,
-      llmCalls: main.llmCalls.length,
-      toolCalls: main.toolCalls.length,
+      llmCalls: 0,
+      toolCalls: 0,
+      skillCalls: 0,
+      allCalls: 0,
       subagents: subagents.length,
       errors: errors.length,
-      toolErrors: main.toolCalls.filter((c) => c.isError).length,
+      toolErrors: 0,
     },
     turns,
     spans,
@@ -808,6 +812,8 @@ export function parseSessionFile(file, { projectDir } = {}) {
     contentIndex,
   };
 
+  applyCallStats(session);
+  syncTurnCallCounts(session);
   return session;
 }
 
@@ -1141,6 +1147,7 @@ const digestOrNull = (s) => (s ? sha256digest(String(s)) : null);
 export function toBundle(session) {
   const traceId = hex32(`agentlens:trace:${session.sessionId}`);
   const spanIdOf = (id) => hex16(`agentlens:span:${session.sessionId}:${id}`);
+  const callStats = session.callStats || computeCallStats(session.spans);
 
   const bundleSpans = [];
   const errors = session.errors.map((e) => ({
@@ -1250,6 +1257,8 @@ export function toBundle(session) {
     duration_ms: Math.round(t.durationMs),
     llm_calls_count: t.llmCount,
     tool_calls_count: t.toolCount,
+    skill_calls_count: t.skillCount ?? 0,
+    all_calls_count: (t.toolCount ?? 0) + (t.skillCount ?? 0),
     tokens: t.tokens,
     cost: { cost_usd: 0, cost_source: 'unknown', pricing_table_version: null },
     status: t.errors ? 'error' : 'ok',
@@ -1294,7 +1303,9 @@ export function toBundle(session) {
       stop_reason: null,
       turns_count: session.stats.turns,
       llm_calls_count: session.stats.llmCalls,
-      tool_calls_count: session.stats.toolCalls,
+      tool_calls_count: callStats.toolCalls,
+      skill_calls_count: callStats.skillCalls,
+      all_calls_count: callStats.allCalls,
       errors_count: session.stats.errors,
       tokens: session.tokens,
       cost: {
@@ -1327,5 +1338,6 @@ export function toSummary(session) {
     tokens: session.tokens,
     cost: session.cost,
     stats: session.stats,
+    callStats: session.callStats,
   };
 }

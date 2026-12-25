@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
 
 const truncate = (s, n = 4000) => {
   if (typeof s !== 'string') return '';
@@ -329,6 +330,7 @@ function buildSession(entries, file) {
       durationMs: 0,
       llmCount: 0,
       toolCount: 0,
+      skillCount: 0,
       tokens: zeroTokens(),
       errors: 0,
     };
@@ -432,8 +434,9 @@ function buildSession(entries, file) {
     const startTs = c.ts ?? job?.startedAt ?? 0;
     const endTs = Math.max(res?.ts ?? job?.finishedAt ?? startTs, startTs);
     const args = parseArgs(c.argsRaw);
-    const category = classifyTool(c.name);
-    const inputSummary = summarizeToolInput(c.name, args);
+    const toolName = normalizeToolName(c.name);
+    const category = classifyTool(toolName);
+    const inputSummary = summarizeToolInput(toolName, args);
     const inputFull = truncate(JSON.stringify(args, null, 2), 8000);
     const inputChars = typeof c.argsRaw === 'string' ? c.argsRaw.length : JSON.stringify(args).length;
     const outputText = res ? textOf(res.content) : '';
@@ -443,10 +446,10 @@ function buildSession(entries, file) {
       id: spanId,
       parentId: `turn-${ti}`,
       kind: 'tool',
-      toolName: c.name,
+      toolName,
       toolCategory: category,
-      name: c.name,
-      label: `${c.name}${inputSummary ? ` · ${truncate(inputSummary, 80)}` : ''}`,
+      name: toolName,
+      label: `${toolName}${inputSummary ? ` · ${truncate(inputSummary, 80)}` : ''}`,
       startTs,
       endTs,
       durationMs: Math.max(0, endTs - startTs),
@@ -454,7 +457,7 @@ function buildSession(entries, file) {
       turnIndex: ti,
       isError: !!res?.isError,
       detail: {
-        toolName: c.name,
+        toolName,
         category,
         toolUseId: c.callId,
         durationMs: Math.max(0, endTs - startTs),
@@ -480,7 +483,7 @@ function buildSession(entries, file) {
       subcategory: category,
       chars: outputChars,
       ts: endTs,
-      label: `${c.name}${inputSummary ? ` · ${truncate(inputSummary, 60)}` : ''}`,
+      label: `${toolName}${inputSummary ? ` · ${truncate(inputSummary, 60)}` : ''}`,
     });
     if (res?.isError) {
       errors.push({
@@ -490,7 +493,7 @@ function buildSession(entries, file) {
         turnIndex: ti,
         ts: endTs,
         toolUseId: c.callId,
-        toolName: c.name,
+        toolName,
         message: truncate(outputText || 'tool error', 500),
       });
     }
@@ -610,7 +613,7 @@ function buildSession(entries, file) {
   const endTs = lastTs === -Infinity ? 0 : lastTs;
   const title = titles.length ? titles[titles.length - 1].title : truncate((userMsgs.find((m) => m.kind === 'user')?.text || sessionId).replace(/\s+/g, ' ').trim(), 60);
 
-  return {
+  const session = {
     sessionId,
     title,
     project: cwd,
@@ -648,6 +651,9 @@ function buildSession(entries, file) {
     _teamMembers: teamMembers,
     _descriptor: descriptor,
   };
+  applyCallStats(session);
+  syncTurnCallCounts(session);
+  return session;
 }
 
 /** Parse a dsh session and merge its child sessions (parentSession === this id) as subagent spans. */
@@ -761,5 +767,7 @@ export function parseDshSessionFile(file, { childFiles = [] } = {}) {
   // refresh stats so they include the merged subagents
   session.stats.subagents = session.subagents.length;
   session.stats.errors = session.errors.length;
+  applyCallStats(session);
+  syncTurnCallCounts(session);
   return session;
 }

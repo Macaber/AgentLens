@@ -1,6 +1,8 @@
 /* AgentLens local viewer — vanilla JS, no build step.
    Design spec: docs/viewer-design-spec.md */
 
+import { computeCallStats, isSkillSpan, UNKNOWN_TOOL_NAME } from './call-stats.js';
+
 const state = {
   sessions: [],
   session: null,
@@ -582,6 +584,7 @@ function setView(view, skipHash) {
 
 function renderTrace() {
   renderCards();
+  renderCallDist();
   renderChips();
   renderTimeline();
 }
@@ -591,19 +594,22 @@ function renderCards() {
   const t = s.tokens || {};
   const llmSpans = s.spans.filter((x) => x.kind === 'llm');
   const toolSpans = s.spans.filter((x) => x.kind === 'tool');
-  const bashCount = toolSpans.filter((x) => x.toolCategory === 'shell').length;
+  const callStats = computeCallStats(s.spans);
+  const nonSkillToolSpans = toolSpans.filter((x) => !isSkillSpan(x));
+  const bashCount = nonSkillToolSpans.filter((x) => x.toolCategory === 'shell').length;
   const promptTok = (t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0);
   const avgLlm = llmSpans.length ? llmSpans.reduce((a, x) => a + x.durationMs, 0) / llmSpans.length : 0;
   const promptSizes = llmSpans.map((x) => (x.tokens?.input || 0) + (x.tokens?.cache_read || 0) + (x.tokens?.cache_write || 0));
   const avgPrompt = promptSizes.length ? promptSizes.reduce((a, b) => a + b, 0) / promptSizes.length : 0;
-  const totalToolMs = toolSpans.reduce((a, x) => a + x.durationMs, 0);
+  const totalToolMs = nonSkillToolSpans.reduce((a, x) => a + x.durationMs, 0);
   const totalLlmMs = llmSpans.reduce((a, x) => a + x.durationMs, 0);
 
   const cards = [
     { k: '会话时长', v: fmtDur(s.durationMs), s: `${fmtTime(s.startTs)} 起` },
     { k: 'Turns', v: s.stats.turns, s: `${s.stats.turns} 个 prompt / 通知` },
-    { k: 'LLM 调用', v: s.stats.llmCalls, s: `平均 ${fmtDur(avgLlm)} · 共 ${fmtDur(totalLlmMs)}` },
-    { k: '工具调用', v: s.stats.toolCalls, s: `Bash ${bashCount} · 共 ${fmtDur(totalToolMs)}` },
+    { k: 'LLM 调用', v: llmSpans.length, s: `平均 ${fmtDur(avgLlm)} · 共 ${fmtDur(totalLlmMs)}` },
+    { k: '工具调用', v: callStats.toolCalls, s: `不含 Skill · Bash ${bashCount} · 共 ${fmtDur(totalToolMs)}` },
+    { k: 'Skill 调用', v: callStats.skillCalls, s: `合计 ${callStats.allCalls} 次 = Tool + Skill` },
     { k: '子代理', v: s.stats.subagents, s: s.subagents.map((a) => a.name).join(', ') || '无' },
     { k: '错误', v: s.stats.errors, s: s.stats.errors ? '含工具报错' : '无' },
     { k: '提示 tokens', v: fmtTok(promptTok), s: `input ${fmtTok(t.input)} · cache ${fmtTok((t.cache_read || 0) + (t.cache_write || 0))}` },
@@ -616,30 +622,57 @@ function renderCards() {
     .join('');
 }
 
+function renderCallDist() {
+  const el = $('call-dist');
+  if (!el || !state.session) return;
+  const stats = computeCallStats(state.session.spans);
+  const pills = stats.byTool
+    .map(
+      ({ name, count }) =>
+        `<span class="call-pill${name === UNKNOWN_TOOL_NAME ? ' is-unknown' : ''}" title="${esc(name === UNKNOWN_TOOL_NAME ? '缺失工具名（unknown）' : name)}"><span class="call-pill-name">${esc(name)}</span><b>${count}</b></span>`
+    )
+    .join('');
+  const toolList = stats.toolCalls
+    ? `<span class="call-dist-label">工具分布</span><span class="call-pills">${pills}</span>`
+    : `<span class="call-dist-empty">${stats.skillCalls ? '无非 Skill 工具调用' : '无工具 / Skill 调用记录'}</span>`;
+  el.innerHTML = `<div class="call-dist">
+    <div class="call-dist-head">
+      <span class="call-dist-title">调用分布</span>
+      <span class="call-dist-stat"><span class="call-dist-k">Tool</span><b>${stats.toolCalls}</b><span class="call-dist-note">不含 Skill</span></span>
+      <span class="call-dist-stat is-skill"><i class="call-dot"></i><span class="call-dist-k">Skill</span><b>${stats.skillCalls}</b><span class="call-dist-note">单独计数</span></span>
+      <span class="call-dist-stat is-all"><span class="call-dist-k">合计</span><b>${stats.allCalls}</b><span class="call-dist-note">= Tool + Skill</span></span>
+    </div>
+    <div class="call-dist-body">${toolList}</div>
+  </div>`;
+}
+
 function renderChips() {
   const spans = state.session.spans;
+  const callStats = computeCallStats(spans);
   const counts = {
     all: spans.length,
     llm: spans.filter((x) => x.kind === 'llm').length,
-    tool: spans.filter((x) => x.kind === 'tool').length,
-    bash: spans.filter((x) => x.kind === 'tool' && x.toolCategory === 'shell').length,
+    tool: callStats.toolCalls,
+    skill: callStats.skillCalls,
+    bash: spans.filter((x) => x.kind === 'tool' && !isSkillSpan(x) && x.toolCategory === 'shell').length,
     subagent: spans.filter((x) => x.kind === 'subagent').length,
     compact: spans.filter((x) => x.kind === 'compact').length,
     error: spans.filter((x) => x.isError).length,
   };
   const defs = [
-    ['all', '全部', null],
-    ['llm', 'LLM', 'var(--c-llm)'],
-    ['tool', '工具', 'var(--c-other)'],
-    ['bash', 'Bash', 'var(--c-shell)'],
-    ['subagent', '子代理', 'var(--c-agent)'],
-    ['compact', '压缩', 'var(--c-compact)'],
-    ['error', '错误', 'var(--c-error)'],
+    ['all', '全部', null, '所有 span'],
+    ['llm', 'LLM', 'var(--c-llm)', 'LLM 调用'],
+    ['tool', '工具', 'var(--c-other)', '非 Skill 工具调用（不含 Skill）'],
+    ['skill', 'Skill', 'var(--c-skill)', '实际 Skill 调用（单独计数）'],
+    ['bash', 'Bash', 'var(--c-shell)', 'Bash 调用'],
+    ['subagent', '子代理', 'var(--c-agent)', '子代理及其内部 span'],
+    ['compact', '压缩', 'var(--c-compact)', '上下文压缩'],
+    ['error', '错误', 'var(--c-error)', '出错的 span'],
   ];
   $('chips').innerHTML = defs
     .map(
-      ([key, label, color]) =>
-        `<span class="chip ${state.filter === key ? 'is-active' : ''}" data-filter="${key}">${color ? `<span class="chip-dot" style="background:${color}"></span>` : ''}${label}<span class="count">${counts[key]}</span></span>`
+      ([key, label, color, title]) =>
+        `<span class="chip ${state.filter === key ? 'is-active' : ''}" data-filter="${key}" title="${esc(title || '')}">${color ? `<span class="chip-dot" style="background:${color}"></span>` : ''}${label}<span class="count">${counts[key]}</span></span>`
     )
     .join('');
   $('chips').querySelectorAll('.chip').forEach((el) => {
@@ -655,8 +688,9 @@ function matchesFilter(span) {
   switch (state.filter) {
     case 'all': return true;
     case 'llm': return span.kind === 'llm';
-    case 'tool': return span.kind === 'tool';
-    case 'bash': return span.kind === 'tool' && span.toolCategory === 'shell';
+    case 'tool': return span.kind === 'tool' && !isSkillSpan(span);
+    case 'skill': return isSkillSpan(span);
+    case 'bash': return span.kind === 'tool' && !isSkillSpan(span) && span.toolCategory === 'shell';
     case 'subagent': return span.kind === 'subagent' || state.subagentDescendants.has(span.id);
     case 'compact': return span.kind === 'compact';
     case 'error': return !!span.isError;
