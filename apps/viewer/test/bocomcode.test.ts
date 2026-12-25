@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseBocomcodeSession } from '../lib/bocomcode.mjs';
+import { parseBocomcodeSession } from '../lib/bocomcode.ts';
+import type { CallStats } from '../public/types.ts';
 
-const byToolMap = (stats) => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
+const byToolMap = (stats: CallStats): Record<string, number> => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
 
-function setupDb(dir) {
+function setupDb(dir: string): void {
   const db = new DatabaseSync(path.join(dir, 'bocom-agent.db'));
   db.exec(`
     create table session_v2 (
@@ -33,8 +34,8 @@ function setupDb(dir) {
 
   const addMsg = db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?, ?)');
   const addPart = db.prepare('insert into session_part values (?, ?, ?, ?, ?, ?, ?, ?)');
-  const user = (id, sid, seq, ts, text) => addMsg.run(id, sid, 'user', seq, ts, ts, JSON.stringify({ text }));
-  const assistant = (id, sid, seq, ts, endTs) =>
+  const user = (id: string, sid: string, seq: number, ts: number, text: string) => addMsg.run(id, sid, 'user', seq, ts, ts, JSON.stringify({ text }));
+  const assistant = (id: string, sid: string, seq: number, ts: number, endTs: number) =>
     addMsg.run(
       id,
       sid,
@@ -44,7 +45,7 @@ function setupDb(dir) {
       endTs,
       JSON.stringify({ model: { id: 'model-x' }, tokens: { input: 10, output: 5 }, time: { created: ts, completed: endTs }, finish: 'stop' })
     );
-  const part = (sid, msgId, ordinal, callId, name, input = {}) =>
+  const part = (sid: string, msgId: string, ordinal: number, callId: string, name: string | undefined, input: Record<string, unknown> = {}) =>
     addPart.run(
       sid,
       msgId,
@@ -116,7 +117,7 @@ test('OpenCode (bocomcode): Skill + multiple tools + subagent + unknown tool nam
   assert.equal(session.callStats.allCalls, toolSpans.length);
   assert.equal(session.callStats.byTool.some((x) => x.name === 'Skill'), false);
   assert.equal(toolSpans.filter((s) => s.toolName === 'Skill').length, 2);
-  assert.equal(session.spans.find((s) => s.id === 'tool-main-7').toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'tool-main-7')?.toolName, 'unknown');
   assert.equal(session.turns[0].toolCount, 10);
   assert.equal(session.turns[0].skillCount, 2);
 });

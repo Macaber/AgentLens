@@ -1,22 +1,42 @@
 #!/usr/bin/env node
 // AgentLens local viewer — reads Claude Code local transcripts directly (no ClickHouse).
-// Usage: node apps/viewer/server.mjs [--port 8787] [--projects ~/.claude/projects] [--host 127.0.0.1]
+// Usage: node apps/viewer/server.ts [--port 8787] [--projects ~/.claude/projects] [--host 127.0.0.1]
 
 import http from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { listSessionFiles, parseSessionFile, toBundle, toSummary } from './lib/transcript.mjs';
-import { listDshSessionFiles, readDshMeta, parseDshSessionFile } from './lib/dsh.mjs';
-import { listAntigravityFiles, parseAntigravityConversation } from './lib/antigravity.mjs';
-import { listBocomcodeSessions, parseBocomcodeSession } from './lib/bocomcode.mjs';
+import { listSessionFiles, parseSessionFile, toBundle, toSummary } from './lib/transcript.ts';
+import { listDshSessionFiles, readDshMeta, parseDshSessionFile } from './lib/dsh.ts';
+import type { DshMeta, DshSessionFile } from './lib/dsh.ts';
+import { listAntigravityFiles, parseAntigravityConversation } from './lib/antigravity.ts';
+import type { AntigravityFile } from './lib/antigravity.ts';
+import { listBocomcodeSessions, parseBocomcodeSession } from './lib/bocomcode.ts';
+import type {
+  ApiErrorResponse,
+  HealthResponse,
+  Session,
+  SessionListItem,
+  SessionsResponse,
+  TraceBundle,
+} from './public/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-function parseArgs(argv) {
-  const out = {
+interface ViewerArgs {
+  port: number;
+  host: string;
+  projects: string;
+  dsh: string;
+  antigravity: string;
+  bocomcode: string;
+}
+
+function parseArgs(argv: string[]): ViewerArgs {
+  const out: ViewerArgs = {
     port: Number(process.env.PORT) || 8787,
     host: process.env.HOST || '127.0.0.1',
     projects: process.env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects'),
@@ -38,29 +58,46 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 
-/** @type {Map<string, {mtimeMs:number,size:number,session:any}>} */
-const cache = new Map();
+interface CacheEntry {
+  mtimeMs: number;
+  size: number;
+  session: Session;
+}
 
-/** @type {Map<string, any>} dsh sessionId -> { file, mtimeMs, size, parentSession, ... } */
-const dshIndex = new Map();
+const cache = new Map<string, CacheEntry>();
 
-function scanDsh() {
-  let files = [];
+type DshIndexEntry = DshSessionFile & Partial<DshMeta> & { error?: string };
+
+/** dsh sessionId -> { file, mtimeMs, size, parentSession, ... } */
+const dshIndex = new Map<string, DshIndexEntry>();
+
+function errMessage(e: unknown): string {
+  const msg = e && typeof e === 'object' ? (e as { message?: unknown }).message : undefined;
+  return String(msg || e);
+}
+
+function errStack(e: unknown): string {
+  const stack = e && typeof e === 'object' ? (e as { stack?: unknown }).stack : undefined;
+  return String(stack || e);
+}
+
+function scanDsh(): Map<string, DshIndexEntry> {
+  let files: DshSessionFile[] = [];
   try {
     files = listDshSessionFiles(args.dsh);
   } catch {
     files = [];
   }
-  const seen = new Set();
+  const seen = new Set<string>();
   for (const f of files) {
     seen.add(f.sessionId);
     const hit = dshIndex.get(f.sessionId);
     if (hit && hit.mtimeMs === f.mtimeMs && hit.size === f.size) continue;
-    let meta;
+    let meta: DshMeta | { sessionId: string; error: string };
     try {
       meta = readDshMeta(f.file);
     } catch (e) {
-      meta = { sessionId: f.sessionId, error: String(e?.message || e) };
+      meta = { sessionId: f.sessionId, error: errMessage(e) };
     }
     dshIndex.set(f.sessionId, { ...f, ...meta });
   }
@@ -68,7 +105,7 @@ function scanDsh() {
   return dshIndex;
 }
 
-function loadDshSession(sessionId) {
+function loadDshSession(sessionId: string): Session | null {
   const idx = scanDsh();
   const meta = idx.get(sessionId);
   if (!meta) return null;
@@ -82,11 +119,11 @@ function loadDshSession(sessionId) {
   return session;
 }
 
-/** @type {Map<string, any>} antigravity conversationId -> summary row */
-let agIndex = null;
+/** antigravity conversationId -> summary row */
+let agIndex: Map<string, AntigravityFile> | null = null;
 let agSignature = '';
 
-function antigravityRoots() {
+function antigravityRoots(): string[] {
   // desktop app root + sibling CLI root (e.g. ~/.gemini/antigravity + ~/.gemini/antigravity-cli)
   const roots = [args.antigravity];
   const cli = path.join(path.dirname(args.antigravity), 'antigravity-cli');
@@ -94,9 +131,9 @@ function antigravityRoots() {
   return roots;
 }
 
-function scanAntigravity() {
+function scanAntigravity(): Map<string, AntigravityFile> {
   const roots = antigravityRoots();
-  const parts = [];
+  const parts: string[] = [];
   for (const dir of roots) {
     for (const p of [path.join(dir, 'conversation_summaries.db'), path.join(dir, 'conversations')]) {
       try {
@@ -114,7 +151,7 @@ function scanAntigravity() {
   return agIndex;
 }
 
-function loadAntigravitySession(sessionId) {
+function loadAntigravitySession(sessionId: string): Session | null {
   const idx = scanAntigravity();
   const conv = idx.get(sessionId);
   if (!conv || !conv.file) return null;
@@ -126,9 +163,9 @@ function loadAntigravitySession(sessionId) {
   return session;
 }
 
-function loadBocomcodeSession(sessionId) {
+function loadBocomcodeSession(sessionId: string): Session | null {
   const dbFile = path.join(args.bocomcode, 'bocom-agent.db');
-  let st;
+  let st: fs.Stats;
   try {
     st = fs.statSync(dbFile);
   } catch {
@@ -141,7 +178,7 @@ function loadBocomcodeSession(sessionId) {
   return session;
 }
 
-function loadSession(sessionId) {
+function loadSession(sessionId: string): Session | null {
   const files = listSessionFiles(args.projects);
   const f = files.find((x) => x.sessionId === sessionId);
   if (!f) return loadDshSession(sessionId) || loadAntigravitySession(sessionId) || loadBocomcodeSession(sessionId);
@@ -152,16 +189,16 @@ function loadSession(sessionId) {
   return session;
 }
 
-function listSummaries() {
+function listSummaries(): SessionListItem[] {
   const files = listSessionFiles(args.projects);
-  const out = [];
+  const out: SessionListItem[] = [];
   for (const f of files) {
     try {
       const s = loadSession(f.sessionId);
       if (!s) continue;
       out.push({ ...toSummary(s), source: 'claude', mtimeMs: f.mtimeMs, size: f.size });
     } catch (e) {
-      out.push({ sessionId: f.sessionId, project: f.project, title: f.sessionId, error: String(e?.message || e), mtimeMs: f.mtimeMs });
+      out.push({ sessionId: f.sessionId, project: f.project, title: f.sessionId, error: errMessage(e), mtimeMs: f.mtimeMs });
     }
   }
   // DeepSeek Harness sessions (subagent sidechains are not listed on their own)
@@ -172,7 +209,7 @@ function listSummaries() {
       if (!s) continue;
       out.push({ ...toSummary(s), source: 'dsh', mtimeMs: meta.mtimeMs, size: meta.size });
     } catch (e) {
-      out.push({ sessionId: meta.sessionId, project: meta.cwd || meta.project, title: meta.sessionId, error: String(e?.message || e), mtimeMs: meta.mtimeMs });
+      out.push({ sessionId: meta.sessionId, project: meta.cwd || meta.project, title: meta.sessionId, error: errMessage(e), mtimeMs: meta.mtimeMs });
     }
   }
   // Antigravity conversations (subagent conversations are attached to their parent)
@@ -183,7 +220,7 @@ function listSummaries() {
       if (!s) continue;
       out.push({ ...toSummary(s), source: 'antigravity', mtimeMs: conv.mtimeMs, size: conv.size });
     } catch (e) {
-      out.push({ sessionId: conv.sessionId, project: conv.cwd, title: conv.title || conv.sessionId, error: String(e?.message || e), mtimeMs: conv.mtimeMs });
+      out.push({ sessionId: conv.sessionId, project: conv.cwd, title: conv.title || conv.sessionId, error: errMessage(e), mtimeMs: conv.mtimeMs });
     }
   }
   // BocomCode (opencode v2 fork) sessions — subagent sessions are attached to their parent
@@ -197,7 +234,7 @@ function listSummaries() {
         if (!s) continue;
         out.push({ ...toSummary(s), source: 'bocomcode', mtimeMs: st.mtimeMs, size: st.size });
       } catch (e) {
-        out.push({ sessionId: sc.sessionId, project: sc.directory, title: sc.title || sc.sessionId, error: String(e?.message || e), mtimeMs: st.mtimeMs });
+        out.push({ sessionId: sc.sessionId, project: sc.directory, title: sc.title || sc.sessionId, error: errMessage(e), mtimeMs: st.mtimeMs });
       }
     }
   } catch {
@@ -206,7 +243,7 @@ function listSummaries() {
   return out;
 }
 
-const MIME = {
+const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -215,7 +252,9 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-function sendJson(res, code, body) {
+type JsonResponseBody = HealthResponse | SessionsResponse | Session | TraceBundle | ApiErrorResponse;
+
+function sendJson(res: ServerResponse, code: number, body: JsonResponseBody): void {
   const s = JSON.stringify(body);
   res.writeHead(code, {
     'content-type': 'application/json; charset=utf-8',
@@ -225,13 +264,13 @@ function sendJson(res, code, body) {
   res.end(s);
 }
 
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+const server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const p = decodeURIComponent(url.pathname);
 
   try {
-    if (p === '/api/health') return sendJson(res, 200, { ok: true, projects: args.projects });
-    if (p === '/api/sessions') return sendJson(res, 200, { sessions: listSummaries() });
+    if (p === '/api/health') return sendJson(res, 200, { ok: true, projects: args.projects } satisfies HealthResponse);
+    if (p === '/api/sessions') return sendJson(res, 200, { sessions: listSummaries() } satisfies SessionsResponse);
     const m = p.match(/^\/api\/session\/([^/]+)(\/bundle)?$/);
     if (m) {
       const session = loadSession(m[1]);
@@ -251,7 +290,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
     fs.createReadStream(file).pipe(res);
   } catch (e) {
-    sendJson(res, 500, { error: String(e?.stack || e) });
+    sendJson(res, 500, { error: errStack(e) });
   }
 });
 

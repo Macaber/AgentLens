@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseDshSessionFile } from '../lib/dsh.mjs';
+import { parseDshSessionFile } from '../lib/dsh.ts';
+import type { CallStats } from '../public/types.ts';
 
-const byToolMap = (stats) => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
+const byToolMap = (stats: CallStats): Record<string, number> => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
 
-function writeJsonl(file, entries) {
+function writeJsonl(file: string, entries: unknown[]): void {
   fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
 }
 
@@ -79,8 +80,8 @@ test('DeepSeek Harness (dsh): Skill + multiple tools + subagent + unknown tool n
   assert.equal(session.callStats.allCalls, toolSpans.length);
   assert.equal(session.callStats.byTool.some((x) => x.name === 'skill'), false);
   assert.equal(toolSpans.filter((s) => s.toolName === 'skill').length, 2);
-  assert.equal(session.spans.find((s) => s.id === 'tool-m8').toolName, 'unknown');
-  assert.equal(session.spans.find((s) => s.id === 'agent-child-1:tool-c5').toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'tool-m8')?.toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'agent-child-1:tool-c5')?.toolName, 'unknown');
   assert.equal(session.turns[0].toolCount, 11);
   assert.equal(session.turns[0].skillCount, 2);
 });

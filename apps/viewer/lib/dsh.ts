@@ -5,15 +5,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
+import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.ts';
+import type {
+  ContentItem,
+  ContextShape,
+  Session,
+  SessionDraft,
+  SessionError,
+  Span,
+  Tokens,
+  ToolCategory,
+  Turn,
+  TurnKind,
+} from '../public/types.ts';
 
-const truncate = (s, n = 4000) => {
+const truncate = (s: unknown, n = 4000): string => {
   if (typeof s !== 'string') return '';
   return s.length > n ? `${s.slice(0, n)}\n… [truncated ${s.length - n} chars]` : s;
 };
 
-const zeroTokens = () => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
-function addTokens(a, b) {
+const zeroTokens = (): Tokens => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
+function addTokens(a: Tokens, b: Tokens | null | undefined): Tokens {
   if (!b) return a;
   a.input += b.input || 0;
   a.output += b.output || 0;
@@ -22,13 +34,21 @@ function addTokens(a, b) {
   a.reasoning += b.reasoning || 0;
   return a;
 }
-function sumTokens(list) {
+function sumTokens(list: readonly (Tokens | null | undefined)[]): Tokens {
   const t = zeroTokens();
   for (const x of list) if (x) addTokens(t, x);
   return t;
 }
 
-function usageTokens(u) {
+interface DshUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+}
+
+function usageTokens(u: DshUsage | null | undefined): Tokens {
   if (!u) return zeroTokens();
   return {
     input: u.inputTokens ?? 0,
@@ -40,20 +60,23 @@ function usageTokens(u) {
 }
 
 /** Join the text blocks of a dsh message content (string | block[]). */
-function textOf(content) {
+function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
-    .map((b) => {
+    .map((b: unknown) => {
       if (typeof b === 'string') return b;
-      if (b && b.type === 'text') return b.text || '';
+      if (b && typeof b === 'object' && (b as { type?: string }).type === 'text') {
+        const text = (b as { text?: unknown }).text;
+        return typeof text === 'string' ? text : '';
+      }
       return '';
     })
     .filter(Boolean)
     .join('\n');
 }
 
-function classifyTool(name) {
+function classifyTool(name: string): ToolCategory {
   const n = String(name || '').toLowerCase();
   if (n === 'bash' || n === 'bash_output' || n === 'job_output' || n === 'job_kill') return 'shell';
   if (n === 'read' || n === 'read_image') return 'file_read';
@@ -66,17 +89,17 @@ function classifyTool(name) {
   return 'other';
 }
 
-function parseArgs(raw) {
-  if (raw && typeof raw === 'object') return raw;
+function parseArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
   try {
-    const v = JSON.parse(raw);
-    return v && typeof v === 'object' ? v : { value: v };
+    const v: unknown = JSON.parse(raw as string);
+    return v && typeof v === 'object' ? (v as Record<string, unknown>) : { value: v };
   } catch {
     return raw ? { raw: String(raw) } : {};
   }
 }
 
-function summarizeToolInput(name, input) {
+function summarizeToolInput(name: string, input: Record<string, unknown>): string {
   const n = String(name || '').toLowerCase();
   if (n === 'bash') return input.command ? truncate(String(input.command), 300) : '';
   if (n === 'read' || n === 'edit' || n === 'write' || n === 'read_image') return input.file_path ? String(input.file_path) : '';
@@ -90,9 +113,104 @@ function summarizeToolInput(name, input) {
   return first.join(' ');
 }
 
-function readEntries(file) {
+interface DshToolDef {
+  name?: string;
+  description?: string;
+  [key: string]: unknown;
+}
+
+interface DshHeaderConfig {
+  model?: string;
+  maxTokens?: number;
+  reasoningEffort?: string | null;
+}
+
+interface DshHeader {
+  config?: DshHeaderConfig;
+  tools?: DshToolDef[];
+  [key: string]: unknown;
+}
+
+interface DshBlock {
+  type?: string;
+  text?: string;
+  id?: string;
+  arguments?: unknown;
+  [key: string]: unknown;
+}
+
+interface DshMessage {
+  toolCallId?: string;
+  content?: unknown;
+  isError?: boolean;
+  [key: string]: unknown;
+}
+
+interface DshData {
+  turn?: number;
+  step?: number;
+  callId?: string;
+  name?: string;
+  arguments?: unknown;
+  message?: DshMessage;
+  toolCall?: { callId?: string };
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  kind?: string;
+  label?: string;
+  status?: string;
+  detail?: unknown;
+  source?: { kind?: string };
+  content?: unknown;
+  summary?: unknown;
+  header?: DshHeader;
+  provider?: string;
+  model?: string;
+  contextWindow?: number;
+  compactionId?: string;
+  shadowedTokenCount?: number;
+  failure?: { message?: string; code?: string };
+  retryId?: string;
+  title?: string;
+  member?: { id?: string; name?: string; description?: string };
+  agentModel?: string;
+  usage?: DshUsage;
+  stream?: unknown;
+  [key: string]: unknown;
+}
+
+interface DshEntry {
+  type?: string;
+  time?: number;
+  createdAt?: number | string | null;
+  id?: string;
+  cwd?: string;
+  reason?: { kind?: string; error?: { message?: string } } | null;
+  parentSession?: string | null;
+  origin?: string | null;
+  delegationDepth?: number;
+  agentPreset?: string | null;
+  version?: number | string | null;
+  data?: DshData;
+  [key: string]: unknown;
+}
+
+interface DshAssistantMessage extends DshData {
+  ts: number | null;
+}
+
+interface DshJob {
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  kind?: string;
+  label?: string;
+  status?: string;
+  detail?: unknown;
+}
+
+function readEntries(file: string): DshEntry[] {
   const raw = fs.readFileSync(file);
-  let text;
+  let text: string;
   if (file.endsWith('.zstd')) {
     if (typeof zlib.zstdDecompressSync !== 'function') {
       throw new Error('当前 Node 不支持 zstd 解压（需要 Node ≥ 22.15 / 23.8）');
@@ -101,11 +219,11 @@ function readEntries(file) {
   } else {
     text = raw.toString('utf8');
   }
-  const out = [];
+  const out: DshEntry[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
-      out.push(JSON.parse(line));
+      out.push(JSON.parse(line) as DshEntry);
     } catch {
       /* skip malformed line */
     }
@@ -113,10 +231,23 @@ function readEntries(file) {
   return out;
 }
 
+export interface DshMeta {
+  sessionId: string;
+  createdAt: number | string | null;
+  cwd: string | null;
+  parentSession: string | null;
+  origin: string | null;
+  delegationDepth: number;
+  agentPreset: string | null;
+  version: number | string | null;
+  entryCount: number;
+  firstTs: number | null;
+}
+
 /** Cheap meta read: only the first `session` entry (file is fully decompressed anyway). */
-export function readDshMeta(file) {
+export function readDshMeta(file: string): DshMeta {
   const entries = readEntries(file);
-  const s = entries.find((e) => e.type === 'session') || {};
+  const s: DshEntry = entries.find((e) => e.type === 'session') || {};
   return {
     sessionId: s.id || path.basename(path.dirname(file)),
     createdAt: s.createdAt ?? null,
@@ -131,10 +262,19 @@ export function readDshMeta(file) {
   };
 }
 
+export interface DshSessionFile {
+  sessionId: string;
+  file: string;
+  projectDir: string;
+  project: string;
+  mtimeMs: number;
+  size: number;
+}
+
 /** List session.v4.jsonl(.zstd) files under ~/.dsh/sessions. */
-export function listDshSessionFiles(sessionsDir) {
-  const out = [];
-  let projects = [];
+export function listDshSessionFiles(sessionsDir: string): DshSessionFile[] {
+  const out: DshSessionFile[] = [];
+  let projects: fs.Dirent[] = [];
   try {
     projects = fs.readdirSync(sessionsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
   } catch {
@@ -142,7 +282,7 @@ export function listDshSessionFiles(sessionsDir) {
   }
   for (const p of projects) {
     const projDir = path.join(sessionsDir, p.name);
-    let dirs = [];
+    let dirs: fs.Dirent[] = [];
     try {
       dirs = fs.readdirSync(projDir, { withFileTypes: true }).filter((d) => d.isDirectory());
     } catch {
@@ -162,40 +302,55 @@ export function listDshSessionFiles(sessionsDir) {
   return out;
 }
 
-function findFinishReason(ams) {
+function findFinishReason(ams: DshAssistantMessage[]): string | null {
   for (const a of ams) {
-    const stream = a.stream || [];
+    const stream: unknown[] = Array.isArray(a.stream) ? a.stream : [];
     for (const item of stream) {
-      const ch = item && item.chunk;
-      if (ch && ch.type === 'finish' && ch.reason && ch.reason.kind) return ch.reason.kind;
+      if (!item || typeof item !== 'object') continue;
+      const ch = (item as { chunk?: unknown }).chunk;
+      if (ch && typeof ch === 'object') {
+        const c = ch as { type?: string; reason?: { kind?: string } };
+        if (c.type === 'finish' && c.reason && c.reason.kind) return c.reason.kind;
+      }
     }
   }
   return null;
 }
 
+interface DshSessionInternal extends SessionDraft {
+  _parentSession?: string | null;
+  _origin?: string | null;
+  _delegationDepth?: number;
+  _agentPreset?: string | null;
+  _teamMembers?: Map<string, { name: string; description: string }>;
+  _descriptor?: DshData | null;
+}
+
+type DshSession = Session & Omit<DshSessionInternal, keyof Session>;
+
 /** Build the normalized AgentLens session for one dsh transcript file (main only, no children). */
-function buildSession(entries, file) {
-  const metaEntry = entries.find((e) => e.type === 'session') || {};
+function buildSession(entries: DshEntry[], file: string): DshSession {
+  const metaEntry: DshEntry = entries.find((e) => e.type === 'session') || {};
   const sessionId = metaEntry.id || path.basename(path.dirname(file));
   const cwd = metaEntry.cwd || null;
 
-  const turnStart = new Map();
-  const turnEnd = new Map();
-  const stepStart = new Map();
-  const stepEnd = new Map();
-  const assistantByStep = new Map(); // key -> [{ts, ...data}]
-  const toolCalls = [];
-  const toolResults = new Map();
-  const jobs = new Map();
-  const userMsgs = [];
-  const sysMsgs = [];
-  const headers = [];
-  const modelTimeline = [];
-  const compactions = [];
-  const retries = [];
-  const titles = [];
-  const teamMembers = new Map(); // member id -> {name, description}
-  let descriptor = null;
+  const turnStart = new Map<number, number | null>();
+  const turnEnd = new Map<number, { ts: number | null; reason: { kind?: string; error?: { message?: string } } | null }>();
+  const stepStart = new Map<string, number | null>();
+  const stepEnd = new Map<string, number | null>();
+  const assistantByStep = new Map<string, DshAssistantMessage[]>(); // key -> [{ts, ...data}]
+  const toolCalls: { turn?: number; step?: number; callId?: string; name?: string; argsRaw?: unknown; ts: number | null }[] = [];
+  const toolResults = new Map<string | undefined, { ts: number | null; content: unknown; isError: boolean }>();
+  const jobs = new Map<string | undefined, DshJob>();
+  const userMsgs: { ts: number | null; kind: string; text: string; chars: number }[] = [];
+  const sysMsgs: { ts: number | null; content: DshBlock[] }[] = [];
+  const headers: { ts: number | null; header: DshHeader }[] = [];
+  const modelTimeline: { ts: number | null; provider?: string; model?: string; contextWindow?: number }[] = [];
+  const compactions: { id?: string; turn?: number; startTs: number | null; endTs: number | null; summaryChars: number; preTokens: number }[] = [];
+  const retries: unknown[] = [];
+  const titles: { ts: number | null; title: string }[] = [];
+  const teamMembers = new Map<string, { name: string; description: string }>(); // member id -> {name, description}
+  let descriptor: DshData | null = null;
   let firstTs = Infinity;
   let lastTs = -Infinity;
 
@@ -205,13 +360,13 @@ function buildSession(entries, file) {
       if (ts < firstTs) firstTs = ts;
       if (ts > lastTs) lastTs = ts;
     }
-    const d = e.data || {};
+    const d: DshData = e.data || {};
     switch (e.type) {
       case 'turn/start':
-        turnStart.set(d.turn, ts);
+        if (d.turn != null) turnStart.set(d.turn, ts);
         break;
       case 'turn/end':
-        turnEnd.set(d.turn, { ts, reason: d.reason || null });
+        if (d.turn != null) turnEnd.set(d.turn, { ts, reason: d.reason || null });
         break;
       case 'step/start':
         stepStart.set(`${d.turn}:${d.step}`, ts);
@@ -222,7 +377,7 @@ function buildSession(entries, file) {
       case 'assistant/message': {
         const key = `${d.turn}:${d.step}`;
         if (!assistantByStep.has(key)) assistantByStep.set(key, []);
-        assistantByStep.get(key).push({ ts, ...d });
+        assistantByStep.get(key)!.push({ ts, ...d });
         break;
       }
       case 'tool/call':
@@ -250,7 +405,7 @@ function buildSession(entries, file) {
         break;
       }
       case 'system/message':
-        sysMsgs.push({ ts, content: d.message?.content || [] });
+        sysMsgs.push({ ts, content: Array.isArray(d.message?.content) ? (d.message.content as DshBlock[]) : [] });
         break;
       case 'request/header':
         headers.push({ ts, header: d.header || {} });
@@ -280,7 +435,14 @@ function buildSession(entries, file) {
         break;
       }
       case 'llm/retry':
-        retries.push({ ts, message: d.failure?.message || '', code: d.failure?.code || '', retryId: d.retryId, turn: d.turn, step: d.step });
+        retries.push({
+          ts,
+          message: d.failure?.message || '',
+          code: d.failure?.code || '',
+          retryId: d.retryId,
+          turn: d.turn,
+          step: d.step,
+        });
         break;
       case 'session/title':
         if (d.title) titles.push({ ts, title: d.title });
@@ -300,11 +462,11 @@ function buildSession(entries, file) {
 
   // ---- turns
   const turnNums = [...turnStart.keys()].sort((a, b) => a - b);
-  const turnNumToIdx = new Map(turnNums.map((n, i) => [n, i]));
-  const turns = [];
-  const spans = [];
-  const errors = [];
-  const contentIndex = [];
+  const turnNumToIdx = new Map<number, number>(turnNums.map((n, i) => [n, i]));
+  const turns: Turn[] = [];
+  const spans: Span[] = [];
+  const errors: SessionError[] = [];
+  const contentIndex: ContentItem[] = [];
 
   turnNums.forEach((num, i) => {
     const startTs = turnStart.get(num) ?? 0;
@@ -312,13 +474,17 @@ function buildSession(entries, file) {
     const nextNum = turnNums[i + 1];
     const nextStart = nextNum != null ? turnStart.get(nextNum) : null;
     const endTs = endInfo?.ts ?? nextStart ?? lastTs;
-    const msgs = userMsgs.filter((m) => m.ts >= startTs && (endInfo ? m.ts <= endInfo.ts : nextStart ? m.ts < nextStart : true));
+    const msgs = userMsgs.filter(
+      (m) =>
+        (m.ts as number) >= startTs &&
+        (endInfo ? (m.ts as number) <= (endInfo.ts as number) : nextStart ? (m.ts as number) < nextStart : true)
+    );
     const primary = msgs.find((m) => m.kind === 'user') || null;
     const src = primary || msgs[0] || null;
     const promptText = src ? src.text : '';
-    let kind = primary ? 'user' : src ? 'background' : 'empty';
+    let kind: TurnKind = primary ? 'user' : src ? 'background' : 'empty';
     if (promptText.trimStart().startsWith('/')) kind = 'command';
-    const turn = {
+    const turn: Turn = {
       id: `turn-${i}`,
       index: i,
       promptId: null,
@@ -352,10 +518,10 @@ function buildSession(entries, file) {
 
   // ---- llm spans (one per step)
   const stepKeys = [...stepStart.keys()].sort((a, b) => (stepStart.get(a) ?? 0) - (stepStart.get(b) ?? 0));
-  const llmSpanIdByStep = new Map();
-  const headerCfg = headers[headers.length - 1]?.header?.config || {};
-  const modelAt = (ts) => {
-    let m = null;
+  const llmSpanIdByStep = new Map<string, string>();
+  const headerCfg: DshHeaderConfig = headers[headers.length - 1]?.header?.config || {};
+  const modelAt = (ts: number): { ts: number | null; provider?: string; model?: string; contextWindow?: number } | null => {
+    let m: { ts: number | null; provider?: string; model?: string; contextWindow?: number } | null = null;
     for (const x of modelTimeline) if ((x.ts ?? 0) <= ts) m = x;
     return m;
   };
@@ -368,7 +534,9 @@ function buildSession(entries, file) {
     const ams = assistantByStep.get(key) || [];
     const lastAmTs = ams.length ? Math.max(...ams.map((a) => a.ts ?? 0)) : startTs;
     const endTs = Math.max(stepEnd.get(key) ?? lastAmTs, startTs);
-    const content = ams.flatMap((a) => a.message?.content || []);
+    const content: DshBlock[] = ams.flatMap((a) =>
+      Array.isArray(a.message?.content) ? (a.message.content as DshBlock[]) : []
+    );
     const reasoning = content.filter((b) => b.type === 'reasoning').map((b) => b.text || '');
     const texts = content.filter((b) => b.type === 'text').map((b) => b.text || '');
     const toolBlocks = content.filter((b) => b.type === 'tool-call');
@@ -406,7 +574,7 @@ function buildSession(entries, file) {
         thinking: truncate(reasoning.join('\n\n'), 3000),
         texts: truncate(texts.join('\n\n'), 3000),
         toolUses: toolBlocks.length,
-        toolUseIds: toolBlocks.map((b) => b.id),
+        toolUseIds: toolBlocks.map((b) => b.id as string),
         inputTail: null,
         maxTokens: headerCfg.maxTokens ?? null,
         betas: [],
@@ -427,7 +595,7 @@ function buildSession(entries, file) {
 
   // ---- tool spans
   for (const c of toolCalls) {
-    const ti = turnNumToIdx.get(c.turn);
+    const ti = c.turn != null ? turnNumToIdx.get(c.turn) : undefined;
     if (ti == null) continue;
     const res = toolResults.get(c.callId);
     const job = jobs.get(c.callId);
@@ -501,7 +669,7 @@ function buildSession(entries, file) {
 
   // ---- compaction spans
   for (const c of compactions) {
-    const ti = turnNumToIdx.get(c.turn);
+    const ti = c.turn != null ? turnNumToIdx.get(c.turn) : undefined;
     const startTs = c.startTs ?? 0;
     const endTs = c.endTs ?? startTs;
     spans.push({
@@ -538,7 +706,7 @@ function buildSession(entries, file) {
         errorId: `err-turn-${num}`,
         type: 'turn_error',
         spanId: `turn-${ti}`,
-        turnIndex: ti,
+        turnIndex: ti ?? null,
         ts: end.ts,
         message: truncate(end.reason?.error?.message || 'turn error', 500),
       });
@@ -550,7 +718,7 @@ function buildSession(entries, file) {
   // ---- content index: user prompts / injected context
   for (const m of userMsgs) {
     let ti = -1;
-    for (const t of turns) if (m.ts >= t.startTs) ti = t.index;
+    for (const t of turns) if ((m.ts as number) >= t.startTs) ti = t.index;
     const isUser = m.kind === 'user';
     contentIndex.push({
       spanId: ti >= 0 ? `turn-${ti}` : null,
@@ -582,13 +750,13 @@ function buildSession(entries, file) {
   }
   for (const s of spans) {
     if (s.kind === 'turn') {
-      s.endTs = turns[s.turnIndex]?.endTs ?? s.endTs;
+      s.endTs = turns[s.turnIndex as number]?.endTs ?? s.endTs;
       s.durationMs = 0;
     }
   }
 
   // ---- contextShape
-  let contextShape = null;
+  let contextShape: ContextShape | null = null;
   const sys = sysMsgs[0];
   const hdr = headers[headers.length - 1]?.header;
   if (sys || hdr) {
@@ -605,7 +773,9 @@ function buildSession(entries, file) {
   }
 
   // ---- models / tokens / totals
-  const models = [...new Set(modelTimeline.map((m) => m.model).filter(Boolean))];
+  const models: string[] = [
+    ...new Set(modelTimeline.map((m) => m.model).filter((m): m is string => !!m)),
+  ];
   if (!models.length && headerCfg.model) models.push(headerCfg.model);
   const llmSpans = spans.filter((s) => s.kind === 'llm');
   const tokens = sumTokens(llmSpans.map((s) => s.tokens));
@@ -613,7 +783,7 @@ function buildSession(entries, file) {
   const endTs = lastTs === -Infinity ? 0 : lastTs;
   const title = titles.length ? titles[titles.length - 1].title : truncate((userMsgs.find((m) => m.kind === 'user')?.text || sessionId).replace(/\s+/g, ' ').trim(), 60);
 
-  const session = {
+  const session: DshSessionInternal = {
     sessionId,
     title,
     project: cwd,
@@ -632,6 +802,8 @@ function buildSession(entries, file) {
       turns: turns.length,
       llmCalls: llmSpans.length,
       toolCalls: spans.filter((s) => s.kind === 'tool').length,
+      skillCalls: 0,
+      allCalls: 0,
       subagents: 0,
       errors: errors.length,
       toolErrors: spans.filter((s) => s.kind === 'tool' && s.isError).length,
@@ -651,13 +823,13 @@ function buildSession(entries, file) {
     _teamMembers: teamMembers,
     _descriptor: descriptor,
   };
-  applyCallStats(session);
-  syncTurnCallCounts(session);
-  return session;
+  const finalized = applyCallStats(session);
+  syncTurnCallCounts(finalized);
+  return finalized;
 }
 
 /** Parse a dsh session and merge its child sessions (parentSession === this id) as subagent spans. */
-export function parseDshSessionFile(file, { childFiles = [] } = {}) {
+export function parseDshSessionFile(file: string, { childFiles = [] }: { childFiles?: string[] } = {}): Session {
   const session = buildSession(readEntries(file), file);
   const teamMembers = session._teamMembers || new Map();
   delete session._teamMembers;
@@ -678,8 +850,8 @@ export function parseDshSessionFile(file, { childFiles = [] } = {}) {
     const childMeta = child;
     const agentSpanId = `agent-${child.sessionId}`;
     const agentStart = child.startTs;
-    let parentTurnIndex = null;
-    let parentSpanId = null;
+    let parentTurnIndex: number | null = null;
+    let parentSpanId: string | null = null;
     for (const t of session.turns) {
       if (agentStart >= t.startTs) {
         parentTurnIndex = t.index;

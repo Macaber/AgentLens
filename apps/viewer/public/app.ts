@@ -1,9 +1,28 @@
-/* AgentLens local viewer — vanilla JS, no build step.
+/* AgentLens local viewer — TypeScript compiled to public/dist via tsc, no bundler.
    Design spec: docs/viewer-design-spec.md */
 
-import { computeCallStats, isSkillSpan, UNKNOWN_TOOL_NAME } from './call-stats.js';
+import { computeCallStats, isSkillSpan, UNKNOWN_TOOL_NAME } from './call-stats.ts';
+import type {
+  CompressionGap,
+  CompressionSeg,
+  CompressionState,
+  ContentCategoryNode,
+  ContentLeaf,
+  ContextSeriesItem,
+  FilterKey,
+  HealthResponse,
+  SessionsResponse,
+  Session,
+  SessionListItem,
+  Span,
+  SpanDetail,
+  Tokens,
+  Turn,
+  ViewName,
+  ViewerState,
+} from './types.ts';
 
-const state = {
+const state: ViewerState = {
   sessions: [],
   session: null,
   view: 'trace', // trace | context | content
@@ -15,26 +34,26 @@ const state = {
   search: '',
   sourceFilter: 'all',
   sortDir: 'desc',
-  collapsedProjects: new Set(),
+  collapsedProjects: new Set<string>(),
   selectedId: null,
-  spanById: new Map(),
-  subagentDescendants: new Set(),
+  spanById: new Map<string, Span>(),
+  subagentDescendants: new Set<string>(),
   compression: { segs: [], gaps: [], total: 1 },
-  ctx: { series: [], limit: 200000, selected: null },
-  cm: { mode: 'treemap', category: null, data: null },
+  ctx: { series: [], limit: 200000, selected: null, compacts: [] },
+  cm: { mode: 'treemap', category: null, selected: null, data: null },
   dirty: { context: true, content: true },
 };
 
-const $ = (id) => document.getElementById(id);
+const $ = (id: string): HTMLElement => document.getElementById(id) as HTMLElement;
 
-const esc = (s) =>
+const esc = (s: unknown): string =>
   String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-const fmtDur = (ms) => {
+const fmtDur = (ms: number | null | undefined): string => {
   if (ms == null) return '—';
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const s = ms / 1000;
@@ -45,46 +64,45 @@ const fmtDur = (ms) => {
   const h = Math.floor(m / 60);
   return `${h}h${String(m % 60).padStart(2, '0')}m`;
 };
-const fmtTok = (n) => {
+const fmtTok = (n: number | null | undefined): string => {
   if (n == null) return '—';
   if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
   return String(Math.round(n));
 };
-const fmtChars = fmtTok;
-const fmtEst = (n) => `≈${fmtTok(n)}`;
-const fmtCost = (c) => (c == null ? '—' : `$${Number(c).toFixed(4)}`);
-const pct = (n, total) => (total ? (n / total) * 100 : 0);
-const fmtPct = (n, total) => `${pct(n, total).toFixed(1)}%`;
+const fmtEst = (n: number): string => `≈${fmtTok(n)}`;
+const fmtCost = (c: number | null | undefined): string => (c == null ? '—' : `$${Number(c).toFixed(4)}`);
+const pct = (n: number, total: number): number => (total ? (n / total) * 100 : 0);
+const fmtPct = (n: number, total: number): string => `${pct(n, total).toFixed(1)}%`;
 
-const fmtTime = (ms) => {
+const fmtTime = (ms: number | null | undefined): string => {
   if (!ms) return '—';
   const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+  const p = (n: number): string => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
-const fmtClock = (ms) => {
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+const fmtClock = (ms: number | null | undefined): string => {
+  const d = new Date(ms ?? 0);
+  const p = (n: number): string => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
-const fmtHM = (ms) => {
+const fmtHM = (ms: number): string => {
   const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+  const p = (n: number): string => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
 };
-const midTruncate = (s, n) => {
-  s = String(s || '');
-  if (s.length <= n) return s;
+const midTruncate = (s: unknown, n: number): string => {
+  const str = String(s || '');
+  if (str.length <= n) return str;
   const head = Math.ceil((n - 1) / 2);
   const tail = Math.floor((n - 1) / 2);
-  return `${s.slice(0, head)}…${s.slice(s.length - tail)}`;
+  return `${str.slice(0, head)}…${str.slice(str.length - tail)}`;
 };
 
-const ICONS = { turn: '◆', llm: '✦', tool: '⚙', subagent: '⛓', compact: '⇲' };
-const SRC_LABEL = { claude: 'claude', dsh: 'dsh', antigravity: 'antigravity', bocomcode: 'bocomcode' };
-const SRC_TITLE = { claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Google Antigravity', bocomcode: 'BocomCode (opencode v2)' };
-const TOOL_COLOR = {
+const ICONS: Record<string, string> = { turn: '◆', llm: '✦', tool: '⚙', subagent: '⛓', compact: '⇲' };
+const SRC_LABEL: Record<string, string> = { claude: 'claude', dsh: 'dsh', antigravity: 'antigravity', bocomcode: 'bocomcode' };
+const SRC_TITLE: Record<string, string> = { claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Google Antigravity', bocomcode: 'BocomCode (opencode v2)' };
+const TOOL_COLOR: Record<string, string> = {
   shell: '#f5a742',
   file_read: '#2dd4bf',
   file_edit: '#4ade80',
@@ -95,7 +113,7 @@ const TOOL_COLOR = {
   mcp: '#e879f9',
   other: '#94a3b8',
 };
-const CAT_COLOR = {
+const CAT_COLOR: Record<string, string> = {
   user: '#e2e8f0',
   thinking: '#a78bfa',
   text: '#7c8cff',
@@ -104,7 +122,7 @@ const CAT_COLOR = {
   attachment: '#a3a3a3',
   subagent: '#f472b6',
 };
-const CAT_LABEL = {
+const CAT_LABEL: Record<string, string> = {
   user: '用户输入',
   thinking: '思考',
   text: '助手文本',
@@ -113,7 +131,7 @@ const CAT_LABEL = {
   attachment: '附件',
   subagent: '子代理内容',
 };
-const TOOL_LABEL = {
+const TOOL_LABEL: Record<string, string> = {
   shell: 'Bash',
   file_read: '读文件',
   file_edit: '改文件',
@@ -125,7 +143,7 @@ const TOOL_LABEL = {
   other: '其他',
 };
 
-const hexToRgba = (hex, a) => {
+const hexToRgba = (hex: string, a: number): string => {
   const h = hex.replace('#', '');
   const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
@@ -133,10 +151,10 @@ const hexToRgba = (hex, a) => {
 
 // ---------------------------------------------------------------- boot
 
-async function boot() {
+async function boot(): Promise<void> {
   bindEvents();
   const res = await fetch('/api/health');
-  const health = await res.json();
+  const health = (await res.json()) as HealthResponse;
   $('source-path').textContent = health.projects || '';
   $('source-path').title = health.projects || '';
   await loadSessions();
@@ -146,16 +164,29 @@ async function boot() {
   else showEmpty('还没有找到会话', '正在读取 ~/.claude/projects 下的 JSONL。跑一次 Claude Code 再回来。');
 }
 
-function showEmpty(title, sub) {
+function showEmpty(title: string, sub: string): void {
   $('empty').classList.remove('hidden');
   $('content').classList.add('hidden');
-  $('empty').querySelector('.empty-title').textContent = title;
-  $('empty').querySelector('.empty-sub').textContent = sub;
+  const titleEl = $('empty').querySelector('.empty-title') as HTMLElement;
+  const subEl = $('empty').querySelector('.empty-sub') as HTMLElement;
+  titleEl.textContent = title;
+  subEl.textContent = sub;
 }
 
-function bindEvents() {
+const VIEW_NAMES: readonly ViewName[] = ['trace', 'context', 'content'];
+const FILTER_KEYS: readonly FilterKey[] = ['all', 'llm', 'tool', 'skill', 'bash', 'subagent', 'compact', 'error'];
+
+function isViewName(value: unknown): value is ViewName {
+  return typeof value === 'string' && (VIEW_NAMES as readonly string[]).includes(value);
+}
+
+function isFilterKey(value: unknown): value is FilterKey {
+  return typeof value === 'string' && (FILTER_KEYS as readonly string[]).includes(value);
+}
+
+function bindEvents(): void {
   $('search').addEventListener('input', (e) => {
-    state.search = e.target.value.trim().toLowerCase();
+    state.search = (e.target as HTMLInputElement).value.trim().toLowerCase();
     renderSessionList();
   });
   $('sort-btn').addEventListener('click', () => {
@@ -178,7 +209,7 @@ function bindEvents() {
     window.open(`/api/session/${encodeURIComponent(state.session.sessionId)}/bundle`, '_blank');
   });
   $('tabs').addEventListener('click', (e) => {
-    const t = e.target.closest('.tab');
+    const t = (e.target as Element).closest('.tab') as HTMLElement | null;
     if (t) setView(t.dataset.view);
   });
   $('zoom-in').addEventListener('click', () => zoomBy(1.6));
@@ -202,15 +233,17 @@ function bindEvents() {
     renderTimeline();
   });
   $('cm-mode').addEventListener('click', (e) => {
-    const s = e.target.closest('.seg');
+    const s = (e.target as Element).closest('.seg') as HTMLElement | null;
     if (!s) return;
-    state.cm.mode = s.dataset.mode;
-    $('cm-mode').querySelectorAll('.seg').forEach((x) => x.classList.toggle('is-active', x.dataset.mode === state.cm.mode));
+    const mode = s.dataset.mode;
+    if (mode === 'bars' || mode === 'treemap') state.cm.mode = mode;
+    $('cm-mode').querySelectorAll('.seg').forEach((x) => x.classList.toggle('is-active', (x as HTMLElement).dataset.mode === state.cm.mode));
     renderContentBody();
   });
   // delegated detail actions / collapsibles
   $('detail-body').addEventListener('click', (e) => {
-    const toggle = e.target.closest('[data-toggle]');
+    const target = e.target as Element;
+    const toggle = target.closest('[data-toggle]') as HTMLElement | null;
     if (toggle) {
       const pre = toggle.closest('.dsec, .block-wrap')?.querySelector('pre.block');
       if (pre) {
@@ -219,18 +252,18 @@ function bindEvents() {
       }
       return;
     }
-    const sel = e.target.closest('[data-select-span]');
+    const sel = target.closest('[data-select-span]') as HTMLElement | null;
     if (sel) {
       selectSpan(sel.dataset.selectSpan);
       return;
     }
-    const copy = e.target.closest('[data-copy]');
+    const copy = target.closest('[data-copy]') as HTMLElement | null;
     if (copy) {
-      copyText(copy.dataset.copy);
+      copyText(copy.dataset.copy || '');
       toast('已复制');
       return;
     }
-    const act = e.target.closest('[data-act]');
+    const act = target.closest('[data-act]') as HTMLElement | null;
     if (act) {
       const a = act.dataset.act;
       if (a === 'goto-trace') {
@@ -260,8 +293,9 @@ function bindEvents() {
     else if (h && h.view && h.view !== state.view) setView(h.view, true);
   });
   window.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, textarea')) {
-      if (e.key === 'Escape') e.target.blur();
+    const target = e.target as HTMLElement;
+    if (target.matches('input, textarea')) {
+      if (e.key === 'Escape') target.blur();
       return;
     }
     if (e.key === '1') setView('trace');
@@ -278,7 +312,7 @@ function bindEvents() {
     }
   });
   document.addEventListener('mousemove', (e) => {
-    const el = e.target.closest?.('[data-tip]');
+    const el = (e.target as Element | null)?.closest?.('[data-tip]') as HTMLElement | null | undefined;
     if (!el) {
       if (state._tipEl) {
         state._tipEl = null;
@@ -288,12 +322,18 @@ function bindEvents() {
     }
     if (state._tipEl !== el) {
       state._tipEl = el;
-      showTip(el.dataset.tip, el);
+      showTip(el.dataset.tip || '', el);
     }
   });
 }
 
-function parseHash() {
+interface ParsedHash {
+  id: string;
+  view: string;
+  span: string | null;
+}
+
+function parseHash(): ParsedHash | null {
   const m = location.hash.match(/^#\/s\/([^?]+)(?:\?(.*))?$/);
   if (!m) return null;
   const q = new URLSearchParams(m[2] || '');
@@ -303,29 +343,29 @@ function parseHash() {
     span: q.get('span') || null,
   };
 }
-function syncHash() {
+function syncHash(): void {
   if (!state.session) return;
   const q = new URLSearchParams();
-  if (state.view !== 'trace') q.set('view', state.view);
+  if (state.view && state.view !== 'trace') q.set('view', state.view);
   if (state.selectedId) q.set('span', state.selectedId);
   const qs = q.toString();
   const hash = `#/s/${encodeURIComponent(state.session.sessionId)}${qs ? `?${qs}` : ''}`;
   if (location.hash !== hash) history.replaceState(null, '', hash);
 }
 
-function debounce(fn, ms) {
-  let t;
-  return (...a) => {
+function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): (...args: A) => void {
+  let t: number | undefined;
+  return (...a: A) => {
     clearTimeout(t);
     t = setTimeout(() => fn(...a), ms);
   };
 }
 
-function copyText(s) {
+function copyText(s: string): void {
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(s).catch(() => {});
 }
-let toastTimer;
-function toast(msg) {
+let toastTimer: number | undefined;
+function toast(msg: string): void {
   const el = $('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
@@ -333,7 +373,7 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 1400);
 }
 
-function showTip(html, anchorEl) {
+function showTip(html: string, anchorEl: Element): void {
   const tip = $('tip');
   tip.innerHTML = html;
   tip.classList.remove('hidden');
@@ -346,34 +386,23 @@ function showTip(html, anchorEl) {
   tip.style.left = `${x}px`;
   tip.style.top = `${y}px`;
 }
-function hideTip() {
+function hideTip(): void {
   $('tip').classList.add('hidden');
 }
 
 // ---------------------------------------------------------------- sidebar
 
-async function loadSessions() {
+async function loadSessions(): Promise<void> {
   const res = await fetch('/api/sessions');
-  const data = await res.json();
+  const data = (await res.json()) as SessionsResponse;
   state.sessions = data.sessions || [];
   renderSessionList();
 }
 
-function dayGroup(ts) {
-  if (!ts) return '更早';
-  const d = new Date(ts);
-  const now = new Date();
-  const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  if (same(d, now)) return '今天';
-  const y = new Date(now.getTime() - 86400000);
-  if (same(d, y)) return '昨天';
-  return '更早';
-}
-
-function renderSourceFilter() {
+function renderSourceFilter(): void {
   const host = $('src-filter');
   if (!host) return;
-  const counts = { all: state.sessions.length };
+  const counts: Record<string, number> = { all: state.sessions.length };
   for (const s of state.sessions) {
     const k = s.source || 'other';
     counts[k] = (counts[k] || 0) + 1;
@@ -389,23 +418,23 @@ function renderSourceFilter() {
     .join('');
   host.querySelectorAll('.src-chip').forEach((el) => {
     el.addEventListener('click', () => {
-      state.sourceFilter = el.dataset.src;
+      state.sourceFilter = (el as HTMLElement).dataset.src || 'all';
       renderSessionList();
     });
   });
 }
 
-function sessionItemEl(s) {
+function sessionItemEl(s: SessionListItem): HTMLElement {
   const el = document.createElement('div');
   el.className = 'session-item' + (state.session?.sessionId === s.sessionId ? ' is-active' : '');
-  const t = s.tokens || {};
+  const t: Partial<Tokens> = s.tokens || {};
   const promptTok = (t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0);
   const total = promptTok + (t.output || 0) || 1;
   el.innerHTML = `
       <div class="si-title">${esc(s.title || s.sessionId)}</div>
       <div class="si-meta">
         ${s.source ? `<span class="si-src ${esc(s.source)}" title="${esc(SRC_TITLE[s.source] || s.source)}">${esc(SRC_LABEL[s.source] || s.source)}</span>` : ''}
-        <span>${esc(fmtTime(Date.parse(s.startedAt)))}</span>
+        <span>${esc(fmtTime(s.startedAt ? Date.parse(s.startedAt) : null))}</span>
         <span>${esc(fmtDur(s.durationMs))}</span>
         ${s.stats?.errors ? '<span class="si-dot-err" title="有错误"></span>' : ''}
         <span class="si-num">${esc(fmtTok(total))}</span>
@@ -420,13 +449,20 @@ function sessionItemEl(s) {
   return el;
 }
 
-function renderSessionList() {
+interface ProjectGroup {
+  key: string;
+  label: string;
+  items: SessionListItem[];
+  latest: number;
+}
+
+function renderSessionList(): void {
   renderSourceFilter();
   const list = $('session-list');
   const q = state.search;
   const src = state.sourceFilter;
   const dir = state.sortDir === 'asc' ? 1 : -1;
-  const tsOf = (s) => Date.parse(s.startedAt) || 0;
+  const tsOf = (s: SessionListItem): number => (s.startedAt ? Date.parse(s.startedAt) : 0) || 0;
 
   const items = state.sessions
     .filter((s) => src === 'all' || s.source === src)
@@ -434,11 +470,14 @@ function renderSessionList() {
     .sort((a, b) => (tsOf(a) - tsOf(b)) * dir);
 
   // group by project folder
-  const groups = new Map();
+  const groups = new Map<string, ProjectGroup>();
   for (const s of items) {
     const key = s.cwd || s.project || '(未命名项目)';
-    if (!groups.has(key)) groups.set(key, { key, label: key.split('/').filter(Boolean).slice(-1)[0] || key, items: [], latest: 0 });
-    const g = groups.get(key);
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, label: key.split('/').filter(Boolean).slice(-1)[0] || key, items: [], latest: 0 };
+      groups.set(key, g);
+    }
     g.items.push(s);
     g.latest = Math.max(g.latest, tsOf(s));
   }
@@ -473,13 +512,19 @@ function renderSessionList() {
 
 // ---------------------------------------------------------------- session
 
-async function openSession(sessionId, opts = {}) {
+interface OpenSessionOpts {
+  view?: ViewName | string | null;
+  span?: string | null;
+}
+
+async function openSession(sessionId: string, opts: OpenSessionOpts | null = {}): Promise<void> {
+  const options: OpenSessionOpts = opts || {};
   const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}`);
   if (!res.ok) {
     toast(`读取会话失败：${sessionId}`);
     return;
   }
-  const session = await res.json();
+  const session = (await res.json()) as Session;
   state.session = session;
   state.filter = 'all';
   state.selectedId = null;
@@ -506,21 +551,21 @@ async function openSession(sessionId, opts = {}) {
   renderContextMetrics();
   renderContentAll();
 
-  const view = opts.view || 'trace';
+  const view = options.view || 'trace';
   state.view = null;
   setView(view, true);
-  if (opts.span && state.spanById.has(opts.span)) {
-    selectSpan(opts.span);
+  if (options.span && state.spanById.has(options.span)) {
+    selectSpan(options.span);
   }
 }
 
-function computeSubagentDescendants(spans) {
+function computeSubagentDescendants(spans: readonly Span[]): Set<string> {
   const byId = new Map(spans.map((s) => [s.id, s]));
   const subIds = new Set(spans.filter((s) => s.kind === 'subagent').map((s) => s.id));
-  const out = new Set();
+  const out = new Set<string>();
   for (const s of spans) {
-    let cur = s;
-    const seen = new Set();
+    let cur: Span | undefined = s;
+    const seen = new Set<string>();
     while (cur && cur.parentId && !seen.has(cur.parentId)) {
       seen.add(cur.parentId);
       if (subIds.has(cur.parentId)) {
@@ -533,15 +578,17 @@ function computeSubagentDescendants(spans) {
   return out;
 }
 
-function renderAppbar() {
+function renderAppbar(): void {
   const s = state.session;
+  if (!s) return;
   $('crumb-title').textContent = s.title || s.sessionId;
   $('crumb-title').title = s.title || s.sessionId;
   $('crumb-sub').textContent = s.sessionId.slice(0, 8);
 }
 
-function renderMetaStrip() {
+function renderMetaStrip(): void {
   const s = state.session;
+  if (!s) return;
   const compacts = s.spans.filter((x) => x.kind === 'compact').length;
   const parts = [
     `<span class="m-path" title="${esc(s.cwd || '')}">${esc(midTruncate(s.cwd || s.project || '', 44))}</span>`,
@@ -554,12 +601,12 @@ function renderMetaStrip() {
   $('meta-strip').innerHTML = parts.join('<span class="sep">·</span>');
 }
 
-function setView(view, skipHash) {
-  if (!['trace', 'context', 'content'].includes(view)) view = 'trace';
-  state.view = view;
-  $('tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.view === view));
-  ['trace', 'context', 'content'].forEach((v) => $(`view-${v}`).classList.toggle('hidden', v !== view));
-  if (view === 'context') {
+function setView(view: string | null | undefined, skipHash = false): void {
+  const v: ViewName = isViewName(view) ? view : 'trace';
+  state.view = v;
+  $('tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', (t as HTMLElement).dataset.view === v));
+  VIEW_NAMES.forEach((name) => $(`view-${name}`).classList.toggle('hidden', name !== v));
+  if (v === 'context') {
     if (state.dirty.context) {
       buildContextData();
       state.dirty.context = false;
@@ -569,29 +616,30 @@ function setView(view, skipHash) {
     renderContextCompose();
     renderContextSide();
   }
-  if (view === 'content') {
+  if (v === 'content') {
     if (state.dirty.content) {
       buildContentData();
       state.dirty.content = false;
     }
     renderContentAll();
   }
-  if (view === 'trace') renderTimeline();
+  if (v === 'trace') renderTimeline();
   if (!skipHash) syncHash();
 }
 
 // ---------------------------------------------------------------- trace view
 
-function renderTrace() {
+function renderTrace(): void {
   renderCards();
   renderCallDist();
   renderChips();
   renderTimeline();
 }
 
-function renderCards() {
+function renderCards(): void {
   const s = state.session;
-  const t = s.tokens || {};
+  if (!s) return;
+  const t: Partial<Tokens> = s.tokens || {};
   const llmSpans = s.spans.filter((x) => x.kind === 'llm');
   const toolSpans = s.spans.filter((x) => x.kind === 'tool');
   const callStats = computeCallStats(s.spans);
@@ -622,7 +670,7 @@ function renderCards() {
     .join('');
 }
 
-function renderCallDist() {
+function renderCallDist(): void {
   const el = $('call-dist');
   if (!el || !state.session) return;
   const stats = computeCallStats(state.session.spans);
@@ -646,10 +694,12 @@ function renderCallDist() {
   </div>`;
 }
 
-function renderChips() {
-  const spans = state.session.spans;
+function renderChips(): void {
+  const s = state.session;
+  if (!s) return;
+  const spans = s.spans;
   const callStats = computeCallStats(spans);
-  const counts = {
+  const counts: Record<FilterKey, number> = {
     all: spans.length,
     llm: spans.filter((x) => x.kind === 'llm').length,
     tool: callStats.toolCalls,
@@ -659,7 +709,7 @@ function renderChips() {
     compact: spans.filter((x) => x.kind === 'compact').length,
     error: spans.filter((x) => x.isError).length,
   };
-  const defs = [
+  const defs: [FilterKey, string, string | null, string][] = [
     ['all', '全部', null, '所有 span'],
     ['llm', 'LLM', 'var(--c-llm)', 'LLM 调用'],
     ['tool', '工具', 'var(--c-other)', '非 Skill 工具调用（不含 Skill）'],
@@ -677,14 +727,15 @@ function renderChips() {
     .join('');
   $('chips').querySelectorAll('.chip').forEach((el) => {
     el.addEventListener('click', () => {
-      state.filter = el.dataset.filter;
+      const key = (el as HTMLElement).dataset.filter;
+      state.filter = isFilterKey(key) ? key : 'all';
       renderChips();
       renderTimeline();
     });
   });
 }
 
-function matchesFilter(span) {
+function matchesFilter(span: Span): boolean {
   switch (state.filter) {
     case 'all': return true;
     case 'llm': return span.kind === 'llm';
@@ -698,38 +749,39 @@ function matchesFilter(span) {
   }
 }
 
-function buildCompression(spans) {
+function buildCompression(spans: readonly Span[]): CompressionState {
   const iv = spans
     .filter((s) => s.durationMs > 0 && s.kind !== 'turn' && s.kind !== 'compact')
-    .map((s) => [s.startTs, s.endTs])
+    .map((s): [number, number] => [s.startTs, s.endTs])
     .sort((a, b) => a[0] - b[0]);
-  const merged = [];
+  const merged: [number, number][] = [];
   const PAD = 1500;
   for (const [a, b] of iv) {
     if (!merged.length || a > merged[merged.length - 1][1] + PAD) merged.push([a, b]);
     else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b);
   }
   let prefix = 0;
-  const segs = merged.map(([a, b]) => {
+  const segs: CompressionSeg[] = merged.map(([a, b]) => {
     const seg = { start: a, end: b, prefix, dur: b - a };
     prefix += b - a;
     return seg;
   });
-  const gaps = [];
+  const gaps: CompressionGap[] = [];
   for (let i = 1; i < segs.length; i++) {
     gaps.push({ start: segs[i - 1].end, end: segs[i].start, ms: segs[i].start - segs[i - 1].end, at: segs[i].prefix });
   }
   return { segs, gaps, total: Math.max(1, prefix) };
 }
 
-function totalMs() {
+function totalMs(): number {
   if (!state.session) return 1;
   if (!state.collapse) return Math.max(1000, state.session.endTs - state.session.startTs);
   return state.compression.total;
 }
 
-function rel(ts) {
+function rel(ts: number): number {
   const s = state.session;
+  if (!s) return 0;
   if (!state.collapse) return ts - s.startTs;
   const segs = state.compression.segs;
   if (!segs.length) return 0;
@@ -748,7 +800,7 @@ function rel(ts) {
   return g.prefix + Math.min(ts, g.end) - g.start;
 }
 
-function zoomBy(factor) {
+function zoomBy(factor: number): void {
   if (!state.session) return;
   const v = state.viewRange;
   const total = totalMs();
@@ -763,23 +815,24 @@ function zoomBy(factor) {
   renderTimeline();
 }
 
-function niceStep(raw) {
+function niceStep(raw: number): number {
   const steps = [100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
   for (const s of steps) if (s >= raw) return s;
   return 3600000;
 }
 
-function spanSubline(sp) {
+function spanSubline(sp: Span): string {
   if (sp.kind === 'llm') {
-    const t = sp.tokens || {};
+    const t: Partial<Tokens> = sp.tokens || {};
     return `${sp.detail?.stopReason || '—'} · prompt ${fmtTok((t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0))}`;
   }
   if (sp.kind === 'tool') return `${sp.detail?.category || ''} · ${sp.detail?.input || ''}`;
   return '';
 }
 
-function renderTimeline() {
+function renderTimeline(): void {
   const s = state.session;
+  if (!s) return;
   const wrap = $('timeline-wrap');
   const tl = $('timeline');
   const labelW = window.innerWidth <= 1279 ? 220 : 320;
@@ -789,7 +842,7 @@ function renderTimeline() {
   const range = Math.max(1, view.end - view.start);
   const trackW = Math.max(avail, Math.round(avail * state.zoom));
   const pxPerMs = trackW / range;
-  const xOf = (ts) => (rel(ts) - view.start) * pxPerMs;
+  const xOf = (ts: number): number => (rel(ts) - view.start) * pxPerMs;
 
   $('zoom-label').textContent = `${Math.round(state.zoom * 100)}%`;
   tl.style.width = `${labelW + trackW}px`;
@@ -802,7 +855,7 @@ function renderTimeline() {
     ? `活跃 ${fmtDur(total)} · 实际 ${fmtClock(s.startTs)} → ${fmtHM(s.endTs)}（空闲已折叠）`
     : `${fmtClock(s.startTs)} 起 · 全程 ${fmtDur(s.endTs - s.startTs)}`;
   axis.innerHTML = `<div class="tl-label" style="width:${labelW}px">${esc(axisNote)}</div><div class="tl-track" style="width:${trackW}px"></div>`;
-  const track = axis.querySelector('.tl-track');
+  const track = axis.querySelector('.tl-track') as HTMLElement;
   const tickStep = niceStep(range / Math.max(4, Math.floor(trackW / 110)));
   const firstTick = Math.ceil(view.start / tickStep) * tickStep;
   const tickOffset = (firstTick - view.start) * pxPerMs;
@@ -815,7 +868,7 @@ function renderTimeline() {
   }
   if (state.collapse) {
     const gaps = state.compression.gaps.filter((g) => g.ms >= 5000 && g.at >= view.start && g.at <= view.end).sort((a, b) => b.ms - a.ms);
-    const placed = [];
+    const placed: number[] = [];
     for (const g of gaps) {
       if (placed.length >= 10) break;
       const x = (g.at - view.start) * pxPerMs;
@@ -851,7 +904,7 @@ function renderTimeline() {
     const depth = Math.min(sp.depth || 0, 6);
     row.className = `tl-row kind-${sp.kind}` + (sp.id === state.selectedId ? ' is-selected' : '') + (sp.isError ? ' is-error' : '');
     row.dataset.id = sp.id;
-    row.style.setProperty('--depth', depth);
+    row.style.setProperty('--depth', String(depth));
 
     const x1 = xOf(sp.startTs);
     const x2 = xOf(sp.endTs);
@@ -923,28 +976,35 @@ function renderTimeline() {
   tl.appendChild(legend);
 }
 
-function scrollToSelectedRow() {
-  if (!state.selectedId) return;
+function scrollToSelectedRow(): void {
+  const selectedId = state.selectedId;
+  if (!selectedId) return;
   requestAnimationFrame(() => {
-    const el = document.querySelector(`.tl-row[data-id="${CSS.escape(state.selectedId)}"]`);
+    const el = document.querySelector(`.tl-row[data-id="${CSS.escape(selectedId)}"]`);
     if (el) el.scrollIntoView({ block: 'nearest' });
   });
 }
 
 // ---------------------------------------------------------------- detail
 
-function selectSpan(id, opts = {}) {
-  state.selectedId = id;
-  document.querySelectorAll('.tl-row').forEach((r) => r.classList.toggle('is-selected', r.dataset.id === id));
-  document.querySelectorAll('.cm-row').forEach((r) => r.classList.toggle('is-selected', r.dataset.id === id));
-  document.querySelectorAll('.ctx-bar-group').forEach((g) => g.classList.toggle('is-selected', g.dataset.id === id));
+interface SelectSpanOpts {
+  silent?: boolean;
+}
+
+function selectSpan(id: string | null | undefined, opts: SelectSpanOpts = {}): void {
+  const selId = id ?? null;
+  state.selectedId = selId;
+  document.querySelectorAll('.tl-row').forEach((r) => r.classList.toggle('is-selected', (r as HTMLElement).dataset.id === selId));
+  document.querySelectorAll('.cm-row').forEach((r) => r.classList.toggle('is-selected', (r as HTMLElement).dataset.id === selId));
+  document.querySelectorAll('.ctx-bar-group').forEach((g) => g.classList.toggle('is-selected', (g as HTMLElement).dataset.id === selId));
   const panel = $('detail');
-  if (!id || !state.spanById.has(id)) {
+  if (!selId || !state.spanById.has(selId)) {
     panel.classList.add('hidden');
     if (!opts.silent) syncHash();
     return;
   }
-  const sp = state.spanById.get(id);
+  const sp = state.spanById.get(selId);
+  if (!sp) return;
   panel.classList.remove('hidden');
   $('detail-title').textContent = sp.label || sp.name;
   $('detail-body').innerHTML = renderDetail(sp);
@@ -954,18 +1014,20 @@ function selectSpan(id, opts = {}) {
   }
 }
 
-function kv(rows) {
+type KvRow = readonly [unknown, unknown, unknown?];
+
+function kv(rows: readonly (KvRow | false | null | undefined)[]): string {
   return `<div class="kv">${rows
-    .filter((r) => r && r[1] !== undefined && r[1] !== null && r[1] !== '')
-    .map(([k, v, mono]) => `<div class="k">${esc(k)}</div><div class="v ${mono ? 'mono' : ''}">${v}</div>`)
+    .filter((r): r is KvRow => Boolean(r && r[1] !== undefined && r[1] !== null && r[1] !== ''))
+    .map(([k, v, mono]) => `<div class="k">${esc(k)}</div><div class="v ${mono ? 'mono' : ''}">${String(v)}</div>`)
     .join('')}</div>`;
 }
 
-function tokTable(t) {
+function tokTable(t: Tokens | null | undefined): string {
   if (!t) return '';
   const prompt = (t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0);
   const total = prompt + (t.output || 0);
-  const row = (label, n, color) =>
+  const row = (label: string, n: number, color: string): string =>
     `<tr><td><span class="sw" style="background:${color}"></span>${label}</td><td>${fmtTok(n)}</td><td class="muted" style="width:52px">${fmtPct(n, total)}</td></tr>`;
   return `
     <table class="tok-table">
@@ -984,7 +1046,11 @@ function tokTable(t) {
     </div>`;
 }
 
-function collapsibleBlock(title, text, opts = {}) {
+interface CollapsibleOpts {
+  cls?: string;
+}
+
+function collapsibleBlock(title: string, text: string | null | undefined, opts: CollapsibleOpts = {}): string {
   if (!text) return '';
   const cls = opts.cls || '';
   const len = text.length;
@@ -994,29 +1060,30 @@ function collapsibleBlock(title, text, opts = {}) {
   </div>`;
 }
 
-function renderDetail(sp) {
-  const d = sp.detail || {};
-  const badges = [`<span class="badge accent">${esc(sp.kind)}</span>`];
+function renderDetail(sp: Span): string {
+  const d: SpanDetail = sp.detail || {};
+  const turnOf = (idx: number | null): Turn | undefined => (idx == null ? undefined : state.session?.turns[idx]);
+  const badges: string[] = [`<span class="badge accent">${esc(sp.kind)}</span>`];
   if (sp.kind === 'tool') badges.push(`<span class="badge">${esc(sp.toolCategory || 'other')}</span>`);
   if (sp.isError) badges.push(`<span class="badge err">error</span>`);
   if (sp.kind === 'subagent') badges.push(`<span class="badge accent">subagent</span>`);
   badges.push(`<span class="badge">${esc(fmtClock(sp.startTs))} → ${esc(fmtClock(sp.endTs))}</span>`);
 
-  const t = sp.tokens || {};
-  const kpi3 = sp.kind === 'llm'
+  const t: Partial<Tokens> = sp.tokens || {};
+  const kpi3: [string, string][] = sp.kind === 'llm'
     ? [['耗时', fmtDur(sp.durationMs)], ['prompt', fmtTok((t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0))], ['output', fmtTok(t.output)]]
     : sp.kind === 'tool'
       ? [['耗时', fmtDur(sp.durationMs)], ['状态', sp.isError ? '失败' : '成功'], ['分类', d.category || '—']]
       : sp.kind === 'subagent'
         ? [['耗时', fmtDur(sp.durationMs)], ['LLM', String(d.llmCalls ?? 0)], ['工具', String(d.toolCalls ?? 0)]]
-        : [['耗时', fmtDur(sp.durationMs)], ['LLM', String(state.session.turns[sp.turnIndex]?.llmCount ?? 0)], ['工具', String(state.session.turns[sp.turnIndex]?.toolCount ?? 0)]];
+        : [['耗时', fmtDur(sp.durationMs)], ['LLM', String(turnOf(sp.turnIndex)?.llmCount ?? 0)], ['工具', String(turnOf(sp.turnIndex)?.toolCount ?? 0)]];
 
   let html = `<div class="badges">${badges.join('')}</div>`;
   html += `<div class="detail-kpis">${kpi3.map(([k, v]) => `<div class="detail-kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>`;
 
   if (sp.kind === 'turn') {
     html += collapsibleBlock('Prompt', d.prompt || '', { cls: 'prompt' });
-    html += `<div class="dsec"><div class="dsec-title">本轮 tokens</div>${tokTable(state.session.turns[sp.turnIndex]?.tokens)}</div>`;
+    html += `<div class="dsec"><div class="dsec-title">本轮 tokens</div>${tokTable(turnOf(sp.turnIndex)?.tokens)}</div>`;
     html += `<div class="dsec"><div class="dsec-title">元数据</div>${kv([
       ['prompt 长度', `${(d.promptLength ?? 0).toLocaleString()} 字符`],
       ['promptId', esc(d.promptId || '—'), true],
@@ -1026,7 +1093,7 @@ function renderDetail(sp) {
   }
 
   if (sp.kind === 'llm') {
-    html += `<div class="dsec"><div class="dsec-title">Token 构成</div>${tokTable(t)}</div>`;
+    html += `<div class="dsec"><div class="dsec-title">Token 构成</div>${tokTable(sp.tokens)}</div>`;
     html += `<div class="dsec"><div class="dsec-title">请求</div>${kv([
       ['model', esc(d.model || '—'), true],
       ['querySource', esc(d.querySource || '—'), true],
@@ -1062,8 +1129,8 @@ function renderDetail(sp) {
     const tuIds = Array.isArray(d.toolUseIds) ? d.toolUseIds : [];
     if (tuIds.length) {
       const prefix = sp.id.includes(':') ? `${sp.id.split(':')[0]}:` : '';
-      const bySpanId = new Map(state.session.spans.map((x) => [x.id, x]));
-      const toolSpans = tuIds.map((id) => bySpanId.get(`${prefix}tool-${id}`)).filter(Boolean);
+      const bySpanId = new Map(state.session?.spans.map((x) => [x.id, x]) || []);
+      const toolSpans = tuIds.map((id) => bySpanId.get(`${prefix}tool-${id}`)).filter((x): x is Span => Boolean(x));
       html += `<div class="dsec"><div class="dsec-title">工具调用<span class="right"><span class="block-meta">${toolSpans.length} 个</span></span></div><div class="cm-list">${toolSpans
         .map(
           (t) => `<div class="cm-row" data-select-span="${esc(t.id)}"><div><div class="nm">${esc(t.toolName || t.name)}</div><div class="meta">${esc(t.detail?.input || '')}</div></div><div class="sz">${fmtDur(t.durationMs)}</div></div>`
@@ -1084,7 +1151,7 @@ function renderDetail(sp) {
       ? '—'
       : typeof perm === 'string'
         ? perm
-        : `${perm.decision ?? '?'}${perm.source ? ` (${perm.source})` : ''}${perm.reasonType ? ` · ${perm.reasonType}` : ''}`;
+        : `${String(perm.decision ?? '?')}${perm.source ? ` (${String(perm.source)})` : ''}${perm.reasonType ? ` · ${String(perm.reasonType)}` : ''}`;
     html += `<div class="dsec"><div class="dsec-title">调用</div>${kv([
       ['工具', esc(d.toolName || '—'), true],
       ['tool_use_id', esc(d.toolUseId || '—'), true],
@@ -1123,13 +1190,14 @@ function renderDetail(sp) {
 
 // ---------------------------------------------------------------- context view
 
-function buildContextData() {
+function buildContextData(): void {
   const s = state.session;
+  if (!s) return;
   const llmSpans = s.spans
     .filter((x) => x.kind === 'llm' && !x.id.includes(':'))
     .sort((a, b) => a.startTs - b.startTs);
-  const series = llmSpans.map((sp, i) => {
-    const t = sp.tokens || {};
+  const series: ContextSeriesItem[] = llmSpans.map((sp, i) => {
+    const t: Partial<Tokens> = sp.tokens || {};
     const input = t.input || 0;
     const cacheRead = t.cache_read || 0;
     const cacheWrite = t.cache_write || 0;
@@ -1158,13 +1226,13 @@ function buildContextData() {
   state.ctx.limit = limit;
   state.ctx.compacts = s.spans.filter((x) => x.kind === 'compact').sort((a, b) => a.startTs - b.startTs);
   if (!state.ctx.selected || !series.some((x) => x.spanId === state.ctx.selected)) {
-    const peak = series.reduce((a, x) => (x.prompt > (a?.prompt || -1) ? x : a), null);
+    const peak = series.reduce<ContextSeriesItem | null>((a, x) => (x.prompt > (a?.prompt || -1) ? x : a), null);
     state.ctx.selected = peak ? peak.spanId : null;
   }
   state.dirty.context = false;
 }
 
-function renderContextMetrics() {
+function renderContextMetrics(): void {
   const { series, limit, compacts } = state.ctx;
   if (!series.length) {
     $('ctx-metrics').innerHTML = '';
@@ -1188,7 +1256,7 @@ function renderContextMetrics() {
     .join('');
 }
 
-function renderContextChart() {
+function renderContextChart(): void {
   const wrap = $('ctx-chart');
   const { series, limit, compacts } = state.ctx;
   if (!series.length) {
@@ -1206,8 +1274,8 @@ function renderContextChart() {
   const barW = Math.max(2, Math.min(22, step * 0.62));
   const maxPrompt = series.reduce((a, x) => Math.max(a, x.prompt), 0);
   const yMax = Math.min(limit, Math.max(200000, Math.ceil((maxPrompt * 1.25) / 50000) * 50000));
-  const y = (v) => m.t + plotH * (1 - Math.min(1, v / yMax));
-  const x = (i) => m.l + i * step + (step - barW) / 2;
+  const y = (v: number): number => m.t + plotH * (1 - Math.min(1, v / yMax));
+  const x = (i: number): number => m.l + i * step + (step - barW) / 2;
 
   let svg = `<svg class="ctx-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="上下文增长">`;
 
@@ -1276,7 +1344,8 @@ function renderContextChart() {
 
   // interactions
   wrap.querySelectorAll('.ctx-bar-group').forEach((g) => {
-    const s = series.find((x) => x.spanId === g.dataset.id);
+    const s = series.find((x) => x.spanId === (g as HTMLElement).dataset.id);
+    if (!s) return;
     g.addEventListener('click', () => {
       state.ctx.selected = s.spanId;
       selectSpan(s.spanId);
@@ -1311,7 +1380,15 @@ function renderContextChart() {
     .join('');
 }
 
-function stackbar(segs, total) {
+interface StackSeg {
+  label: string;
+  short?: string;
+  value: number;
+  color: string;
+  est?: boolean;
+}
+
+function stackbar(segs: StackSeg[], total: number): string {
   const visible = segs.filter((s) => s.value > 0);
   return `<div class="stackbar">${visible
     .map((s) => {
@@ -1321,12 +1398,12 @@ function stackbar(segs, total) {
     .join('')}</div>`;
 }
 
-function cumulativeContent(ts) {
-  const idx = state.session.contentIndex || [];
-  const byCat = {};
+function cumulativeContent(ts: number): { byCat: Record<string, number>; total: number } {
+  const idx = state.session?.contentIndex || [];
+  const byCat: Record<string, number> = {};
   let total = 0;
   for (const it of idx) {
-    if (it.ts > ts) continue;
+    if (it.ts != null && it.ts > ts) continue;
     const key = it.category === 'tool_result' ? `tool_result:${it.subcategory || 'other'}` : it.category;
     byCat[key] = (byCat[key] || 0) + (it.chars || 0);
     total += it.chars || 0;
@@ -1334,7 +1411,7 @@ function cumulativeContent(ts) {
   return { byCat, total };
 }
 
-function renderContextCompose() {
+function renderContextCompose(): void {
   const el = $('ctx-compose');
   const { series } = state.ctx;
   const spanId = state.ctx.selected;
@@ -1343,7 +1420,7 @@ function renderContextCompose() {
     el.innerHTML = `<div class="placeholder">点击上方任意柱子，查看那一次调用的上下文构成</div>`;
     return;
   }
-  const shape = state.session.contextShape;
+  const shape = state.session?.contextShape ?? null;
   const promptTotal = item.prompt;
   const { byCat, total: convChars } = cumulativeContent(item.ts);
 
@@ -1371,8 +1448,8 @@ function renderContextCompose() {
 
   // layer 2: conversation breakdown
   const convScale = convChars > 0 ? convEst * scale : 0;
-  const seg2 = [];
-  const rows = [];
+  const seg2: StackSeg[] = [];
+  const rows: { label: string; color: string; chars: number; est: number; cat: string }[] = [];
   for (const [key, chars] of Object.entries(byCat)) {
     const [cat, sub] = key.split(':');
     const est = (chars / 4) * (convChars ? (convEst * scale) / (convChars / 4) : 0);
@@ -1396,11 +1473,11 @@ function renderContextCompose() {
   el.innerHTML = html;
 }
 
-function renderContextSide() {
+function renderContextSide(): void {
   const el = $('ctx-side');
   const { series, selected } = state.ctx;
   const item = series.find((x) => x.spanId === selected);
-  const shape = state.session.contextShape;
+  const shape = state.session?.contextShape ?? null;
   const calls = series.length;
   let html = `<div class="panel-head"><span class="title">固定开销</span><span class="panel-note">每次调用都要付的成本</span></div><div class="panel-body">`;
   if (!shape) {
@@ -1422,7 +1499,7 @@ function renderContextSide() {
   }
   if (item) {
     const sp = state.spanById.get(item.spanId);
-    const d = sp?.detail || {};
+    const d: SpanDetail = sp?.detail || {};
     html += `<div class="dsec-title" style="margin-top:14px">本次调用</div>${kv([
       ['model', esc(d.model || item.model), true],
       ['querySource', esc(d.querySource || '—'), true],
@@ -1439,10 +1516,20 @@ function renderContextSide() {
 
 // ---------------------------------------------------------------- content map
 
-function buildContentData() {
+interface CategoryBuild {
+  key: string;
+  label: string;
+  color: string;
+  chars: number;
+  children: Map<string, ContentLeaf>;
+  items: Session['contentIndex'];
+}
+
+function buildContentData(): void {
   const s = state.session;
+  if (!s) return;
   const idx = s.contentIndex || [];
-  const cats = new Map();
+  const cats = new Map<string, CategoryBuild>();
   for (const it of idx) {
     if (!it.chars) continue;
     const key = it.agentId ? 'subagent' : it.category;
@@ -1472,7 +1559,7 @@ function buildContentData() {
     }
   }
   const total = [...cats.values()].reduce((a, c) => a + c.chars, 0);
-  const categories = [...cats.values()].map((c) => ({
+  const categories: ContentCategoryNode[] = [...cats.values()].map((c) => ({
     ...c,
     tokens: Math.ceil(c.chars / 4),
     pct: pct(c.chars, total),
@@ -1483,22 +1570,22 @@ function buildContentData() {
   state.cm.data = { total, tokens: Math.ceil(total / 4), categories, itemCount: idx.length };
 }
 
-function renderContentAll() {
+function renderContentAll(): void {
   if (!state.cm.data) buildContentData();
   const note = $('cm-scope-note');
   if (note) {
-    const subs = state.session.subagents || [];
+    const subs = state.session?.subagents || [];
     note.textContent = subs.length ? `含 ${subs.length} 个子代理（子代理内容单列）` : '仅主会话';
   }
   renderContentMetrics();
   renderContentBody();
 }
 
-function renderContentMetrics() {
+function renderContentMetrics(): void {
   const d = state.cm.data;
   if (!d) return;
   const top = d.categories[0];
-  const get = (k) => d.categories.find((c) => c.key === k)?.chars || 0;
+  const get = (k: string): number => d.categories.find((c) => c.key === k)?.chars || 0;
   const subCat = d.categories.find((c) => c.key === 'subagent');
   const subOut = subCat ? subCat.children.find((ch) => ch.key === 'tool_result')?.chars || 0 : 0;
   const outChars = get('tool_result') + subOut;
@@ -1514,7 +1601,7 @@ function renderContentMetrics() {
     .join('');
 }
 
-function renderContentBody() {
+function renderContentBody(): void {
   const d = state.cm.data;
   const host = $('cm-treemap');
   if (!d || !d.categories.length) {
@@ -1528,20 +1615,36 @@ function renderContentBody() {
   renderContentSide();
 }
 
-function squarify(items, x, y, w, h) {
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface TreemapInput<T> {
+  key: string;
+  value: number;
+  ref: T;
+}
+
+type TreemapArea<T> = TreemapInput<T> & { area: number };
+type TreemapCell<T> = TreemapArea<T> & Rect;
+
+function squarify<T>(items: readonly TreemapInput<T>[], x: number, y: number, w: number, h: number): TreemapCell<T>[] {
   const total = items.reduce((a, b) => a + b.value, 0);
   if (!total || w <= 0 || h <= 0) return [];
   const scale = (w * h) / total;
-  const areas = items.map((it) => ({ ...it, area: it.value * scale }));
-  const out = [];
-  let rect = { x, y, w, h };
-  const worst = (row, side) => {
+  const areas: TreemapArea<T>[] = items.map((it) => ({ ...it, area: it.value * scale }));
+  const out: TreemapCell<T>[] = [];
+  let rect: Rect = { x, y, w, h };
+  const worst = (row: TreemapArea<T>[], side: number): number => {
     const sum = row.reduce((a, b) => a + b.area, 0);
     const max = Math.max(...row.map((r) => r.area));
     const min = Math.min(...row.map((r) => r.area));
     return Math.max((side * side * max) / (sum * sum), (sum * sum) / (side * side * min));
   };
-  const layoutRow = (row) => {
+  const layoutRow = (row: TreemapArea<T>[]): void => {
     const sum = row.reduce((a, b) => a + b.area, 0);
     if (rect.w >= rect.h) {
       const cw = sum / rect.h;
@@ -1563,8 +1666,8 @@ function squarify(items, x, y, w, h) {
       rect = { x: rect.x, y: rect.y + ch, w: rect.w, h: rect.h - ch };
     }
   };
-  let remaining = areas.slice();
-  let current = [];
+  const remaining = areas.slice();
+  let current: TreemapArea<T>[] = [];
   while (remaining.length) {
     const it = remaining[0];
     const side = Math.min(rect.w, rect.h);
@@ -1580,14 +1683,15 @@ function squarify(items, x, y, w, h) {
   return out;
 }
 
-function renderTreemap(host) {
+function renderTreemap(host: HTMLElement): void {
   const d = state.cm.data;
+  if (!d) return;
   const W = Math.max(320, host.clientWidth);
   const H = Math.max(280, host.clientHeight || 460);
   host.innerHTML = '';
   const cells = squarify(d.categories.map((c) => ({ key: c.key, value: c.chars, ref: c })), 0, 0, W, H);
 
-  const mkCell = (c, rect, isSub) => {
+  const mkCell = (c: ContentCategoryNode, rect: Rect, isSub: boolean): HTMLElement => {
     const el = document.createElement('div');
     el.className = 'cm-cell' + (state.cm.category === (isSub ? c.key : c.key) && !isSub ? ' is-active' : '');
     el.style.cssText = `left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;background:${hexToRgba(c.color, 0.18)};border-color:${hexToRgba(c.color, 0.45)}`;
@@ -1631,13 +1735,16 @@ function renderTreemap(host) {
   }
 }
 
-function renderContentBars(host) {
+function renderContentBars(host: HTMLElement): void {
   const d = state.cm.data;
+  if (!d) return;
   const max = d.categories[0]?.chars || 1;
   host.className = 'cm-treemap';
   host.innerHTML = `<div class="cm-bars">${d.categories
     .map((c) => {
-      const segs = (c.children && c.children.length ? c.children : [{ label: c.label, chars: c.chars, color: c.color }])
+      const branches: { label: string; chars: number; color: string }[] =
+        c.children && c.children.length ? c.children : [{ label: c.label, chars: c.chars, color: c.color }];
+      const segs = branches
         .map((ch) => `<i style="width:${((ch.chars / c.chars) * 100).toFixed(1)}%;background:${ch.color}" title="${esc(ch.label)} ${fmtTok(ch.chars)}"></i>`)
         .join('');
       return `<div class="cm-bar-row" data-cat="${esc(c.key)}">
@@ -1649,14 +1756,15 @@ function renderContentBars(host) {
     .join('')}</div>`;
   host.querySelectorAll('.cm-bar-row').forEach((row) => {
     row.addEventListener('click', () => {
-      state.cm.category = row.dataset.cat;
+      state.cm.category = (row as HTMLElement).dataset.cat || null;
       renderContentBody();
     });
   });
 }
 
-function renderContentFixed() {
+function renderContentFixed(): void {
   const s = state.session;
+  if (!s) return;
   const shape = s.contextShape;
   const calls = state.ctx.series.length || s.spans.filter((x) => x.kind === 'llm' && !x.id.includes(':')).length;
   const el = $('cm-fixed');
@@ -1675,8 +1783,9 @@ function renderContentFixed() {
     </div></div>`;
 }
 
-function renderContentSide() {
+function renderContentSide(): void {
   const d = state.cm.data;
+  if (!d) return;
   const head = $('cm-detail-head');
   const list = $('cm-list');
   const cat = d.categories.find((c) => c.key === state.cm.category) || null;
@@ -1698,7 +1807,8 @@ function renderContentSide() {
     .join('');
   list.querySelectorAll('.cm-row').forEach((row) => {
     row.addEventListener('click', () => {
-      if (row.dataset.id && state.spanById.has(row.dataset.id)) selectSpan(row.dataset.id);
+      const id = (row as HTMLElement).dataset.id;
+      if (id && state.spanById.has(id)) selectSpan(id);
     });
   });
 }

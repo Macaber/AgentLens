@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": "apps/viewer/public",
+    "outDir": "apps/viewer/public/dist"
+  },
+  "include": [
+    "apps/viewer/public/app.ts",
+    "apps/viewer/public/call-stats.ts",
+    "apps/viewer/public/types.ts"
+  ]
+}

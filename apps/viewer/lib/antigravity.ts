@@ -7,15 +7,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
+import { normalizeToolName, applyCallStats, syncTurnCallCounts } from '../public/call-stats.ts';
+import type {
+  ContentItem,
+  ContextShape,
+  Session,
+  SessionDraft,
+  SessionError,
+  Span,
+  SpanDetail,
+  Tokens,
+  ToolCategory,
+  Turn,
+  TurnKind,
+} from '../public/types.ts';
 
-const truncate = (s, n = 4000) => {
+const truncate = (s: unknown, n = 4000): string => {
   if (typeof s !== 'string') return '';
   return s.length > n ? `${s.slice(0, n)}\n… [truncated ${s.length - n} chars]` : s;
 };
 
-const zeroTokens = () => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
-function addTokens(a, b) {
+const zeroTokens = (): Tokens => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
+function addTokens(a: Tokens, b: Tokens | null | undefined): Tokens {
   if (!b) return a;
   a.input += b.input || 0;
   a.output += b.output || 0;
@@ -24,7 +37,7 @@ function addTokens(a, b) {
   a.reasoning += b.reasoning || 0;
   return a;
 }
-function sumTokens(list) {
+function sumTokens(list: readonly (Tokens | null | undefined)[]): Tokens {
   const t = zeroTokens();
   for (const x of list) if (x) addTokens(t, x);
   return t;
@@ -32,11 +45,25 @@ function sumTokens(list) {
 
 // ---------------------------------------------------------------- protobuf wire format
 
-function readVarint(buf, pos) {
+interface ProtoField {
+  f: number;
+  w: number;
+  v?: number;
+  b?: Buffer;
+}
+
+function toBuffer(value: unknown): Buffer {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (typeof value === 'string') return Buffer.from(value);
+  return Buffer.alloc(0);
+}
+
+function readVarint(buf: Buffer, pos: number): [number, number] {
   let shift = 0n;
   let val = 0n;
   while (pos < buf.length) {
-    const b = buf[pos++];
+    const b = buf[pos++] as number;
     val |= BigInt(b & 0x7f) << shift;
     if (!(b & 0x80)) return [Number(val), pos];
     shift += 7n;
@@ -46,12 +73,12 @@ function readVarint(buf, pos) {
 }
 
 /** Decode one protobuf message into [{ f: fieldNumber, w: wireType, v?: number, b?: Buffer }]. */
-function fields(buf) {
-  const out = [];
+function fields(buf: Buffer): ProtoField[] {
+  const out: ProtoField[] = [];
   let pos = 0;
   while (pos < buf.length) {
-    let tag;
-    let p;
+    let tag: number;
+    let p: number;
     try {
       [tag, p] = readVarint(buf, pos);
     } catch {
@@ -61,7 +88,7 @@ function fields(buf) {
     const f = tag >> 3;
     const w = tag & 7;
     if (w === 0) {
-      let v;
+      let v: number;
       [v, pos] = readVarint(buf, pos);
       out.push({ f, w, v });
     } else if (w === 1) {
@@ -71,7 +98,7 @@ function fields(buf) {
       out.push({ f, w, b: buf.subarray(pos, pos + 4) });
       pos += 4;
     } else if (w === 2) {
-      let len;
+      let len: number;
       [len, pos] = readVarint(buf, pos);
       out.push({ f, w, b: buf.subarray(pos, pos + len) });
       pos += len;
@@ -80,15 +107,17 @@ function fields(buf) {
   return out;
 }
 
-const getField = (buf, n) => fields(buf).find((x) => x.f === n && x.w === 2)?.b || null;
-const getVarint = (buf, n) => fields(buf).find((x) => x.f === n && x.w === 0)?.v ?? null;
+const getField = (buf: Buffer | null | undefined, n: number): Buffer | null =>
+  (buf ? fields(buf) : []).find((x) => x.f === n && x.w === 2)?.b || null;
+const getVarint = (buf: Buffer | null | undefined, n: number): number | null =>
+  (buf ? fields(buf) : []).find((x) => x.f === n && x.w === 0)?.v ?? null;
 
-const looksText = (s) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(s);
+const looksText = (s: string): boolean => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(s);
 
 /** Collect printable strings from a protobuf subtree. */
-function collectStrings(buf, out = [], depth = 0) {
+function collectStrings(buf: Buffer | null | undefined, out: string[] = [], depth = 0): string[] {
   if (!buf || depth > 6) return out;
-  let fs2;
+  let fs2: ProtoField[];
   try {
     fs2 = fields(buf);
   } catch {
@@ -103,7 +132,7 @@ function collectStrings(buf, out = [], depth = 0) {
   return out;
 }
 
-function decodeTs(buf) {
+function decodeTs(buf: Buffer | null): number | null {
   if (!buf) return null;
   const sec = getVarint(buf, 1);
   const nanos = getVarint(buf, 2);
@@ -113,7 +142,7 @@ function decodeTs(buf) {
 
 // ---------------------------------------------------------------- tool helpers
 
-function classifyStepTool(name) {
+function classifyStepTool(name: string): ToolCategory {
   const n = String(name || '').toLowerCase();
   if (n === 'run_command' || n === 'run_shell' || n === 'bash') return 'shell';
   if (n.startsWith('view_') || n === 'read_file' || n === 'read') return 'file_read';
@@ -126,55 +155,79 @@ function classifyStepTool(name) {
   return 'other';
 }
 
-function summarizeArgs(input) {
+function summarizeArgs(input: unknown): string {
   if (!input || typeof input !== 'object') return '';
-  if (typeof input.CommandLine === 'string') return truncate(input.CommandLine, 300);
-  if (typeof input.AbsolutePath === 'string') return input.AbsolutePath;
-  if (typeof input.SearchDirectory === 'string') return `${input.Pattern || ''} ${input.SearchDirectory}`.trim();
-  if (typeof input.DirectoryPath === 'string') return input.DirectoryPath;
-  if (typeof input.Query === 'string') return input.Query;
-  if (typeof input.toolSummary === 'string') return input.toolSummary;
-  const first = Object.entries(input)
+  const args = input as Record<string, unknown>;
+  if (typeof args.CommandLine === 'string') return truncate(args.CommandLine, 300);
+  if (typeof args.AbsolutePath === 'string') return args.AbsolutePath;
+  if (typeof args.SearchDirectory === 'string') return `${args.Pattern || ''} ${args.SearchDirectory}`.trim();
+  if (typeof args.DirectoryPath === 'string') return args.DirectoryPath;
+  if (typeof args.Query === 'string') return args.Query;
+  if (typeof args.toolSummary === 'string') return args.toolSummary;
+  const first = Object.entries(args)
     .filter(([k]) => !['toolAction', 'toolSummary'].includes(k))
     .slice(0, 2)
     .map(([k, v]) => `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), 80)}`);
   return first.join(' ');
 }
 
+interface AntigravityStepRow {
+  idx: number;
+  step_type?: number | null;
+  status?: number | null;
+  step_payload?: Uint8Array | string | null;
+  metadata?: Uint8Array | string | null;
+  error_details?: Uint8Array | string | null;
+}
+
+interface DecodedStep {
+  idx: number;
+  stepType: number | null;
+  status: number | null;
+  ts: number | null;
+  endTs: number | null;
+  usage: Tokens | null;
+  call: { id?: string; name?: string; argsRaw?: string } | null;
+  text: string;
+  thinking: string;
+  bodyBufs: (Buffer | undefined)[];
+  error?: string;
+}
+
 // Decode a step row into a normalized step record.
-function decodeStep(row) {
-  let root;
+function decodeStep(row: AntigravityStepRow): DecodedStep | null {
+  let root: ProtoField[];
   try {
-    root = fields(Buffer.from(row.step_payload));
+    root = fields(toBuffer(row.step_payload));
   } catch {
     return null;
   }
-  const rootMap = new Map();
+  const rootMap = new Map<number, ProtoField[]>();
   for (const x of root) {
     if (!rootMap.has(x.f)) rootMap.set(x.f, []);
-    rootMap.get(x.f).push(x);
+    (rootMap.get(x.f) as ProtoField[]).push(x);
   }
-  const stepType = rootMap.get(1)?.[0]?.v ?? row.step_type;
-  const status = rootMap.get(4)?.[0]?.v ?? row.status;
+  const stepType = rootMap.get(1)?.[0]?.v ?? row.step_type ?? null;
+  const status = rootMap.get(4)?.[0]?.v ?? row.status ?? null;
   const env = rootMap.get(5)?.[0]?.b || null;
   const body = rootMap.get(19)?.[0]?.b || rootMap.get(20)?.[0]?.b || rootMap.get(114)?.[0]?.b || null;
   // tool/body payloads can sit on any root field > 5
   const bodyBufs = root.filter((x) => x.f > 5 && x.w === 2).map((x) => x.b);
 
-  const rec = { idx: row.idx, stepType, status, ts: null, endTs: null, usage: null, call: null, text: '', thinking: '', bodyBufs };
+  const rec: DecodedStep = { idx: row.idx, stepType, status, ts: null, endTs: null, usage: null, call: null, text: '', thinking: '', bodyBufs };
   if (env) {
     rec.ts = decodeTs(getField(env, 1));
     rec.endTs = decodeTs(getField(env, 8)) ?? decodeTs(getField(env, 7)) ?? rec.ts;
     const callBuf = getField(env, 4);
     if (callBuf) {
       const f1 = fields(callBuf);
-      const g = (n) => f1.find((x) => x.f === n && x.w === 2)?.b?.toString('utf8') || '';
+      const g = (n: number): string => f1.find((x) => x.f === n && x.w === 2)?.b?.toString('utf8') || '';
       rec.call = { id: g(1), name: g(2), argsRaw: g(3) };
     }
     const usageBuf = getField(env, 9);
     if (usageBuf) {
-      const u = {};
-      for (const x of fields(usageBuf)) if (x.w === 0) u[x.f] = x.v;
+      const u: Record<number, number> = {};
+      for (const x of fields(usageBuf)) if (x.w === 0 && x.v != null) u[x.f] = x.v;
       rec.usage = {
         input: u[2] || 0,
         output: u[3] || 0,
@@ -204,12 +257,28 @@ function decodeStep(row) {
 
 // ---------------------------------------------------------------- conversation list
 
-function readSummaries(agDir) {
+interface SummaryRow {
+  conversation_id: string;
+  title: string | null;
+  preview: string | null;
+  step_count: number | null;
+  last_modified_time: string | null;
+  workspace_uris: string | null;
+  agent_name: string | null;
+  parent_conversation_id: string | null;
+  nesting_depth: number | null;
+}
+
+function readSummaries(agDir: string): SummaryRow[] {
   const summariesDb = path.join(agDir, 'conversation_summaries.db');
   if (!fs.existsSync(summariesDb)) return [];
   try {
     const db = new DatabaseSync(summariesDb, { readOnly: true });
-    const rows = db.prepare('select conversation_id, title, preview, step_count, last_modified_time, workspace_uris, agent_name, parent_conversation_id, nesting_depth from conversation_summaries').all();
+    const rows = db
+      .prepare(
+        'select conversation_id, title, preview, step_count, last_modified_time, workspace_uris, agent_name, parent_conversation_id, nesting_depth from conversation_summaries'
+      )
+      .all() as unknown as SummaryRow[];
     db.close();
     return rows;
   } catch {
@@ -217,24 +286,36 @@ function readSummaries(agDir) {
   }
 }
 
+interface UnindexedMeta {
+  stepCount: number;
+  workspace: string | null;
+  cascadeId: string | null;
+}
+
 /** Minimal meta for a conversation db that has no row in conversation_summaries. */
-function readUnindexedMeta(file) {
-  let db;
+function readUnindexedMeta(file: string): UnindexedMeta | null {
+  let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(file, { readOnly: true });
-    const tm = db.prepare('select cascade_id, trajectory_type, source from trajectory_meta').get();
-    const stepCount = db.prepare('select count(*) c from steps').get().c;
-    let workspace = null;
+    const tm = db.prepare('select cascade_id, trajectory_type, source from trajectory_meta').get() as
+      | { cascade_id?: unknown }
+      | undefined;
+    const countRow = db.prepare('select count(*) c from steps').get() as { c?: unknown } | undefined;
+    const stepCount = typeof countRow?.c === 'number' ? countRow.c : 0;
+    let workspace: string | null = null;
     try {
-      const b = db.prepare('select data from trajectory_metadata_blob limit 1').get();
+      const b = db.prepare('select data from trajectory_metadata_blob limit 1').get() as { data?: unknown } | undefined;
       if (b?.data) {
-        const m = Buffer.from(b.data).toString('utf8').match(/file:\/\/([^\s"'<>]+)/);
-        if (m) workspace = m[1].replace(/[\u0000-\u001f].*$/, '');
+        const m = toBuffer(b.data)
+          .toString('utf8')
+          .match(/file:\/\/([^\s"'<>]+)/);
+        if (m) workspace = (m[1] as string).replace(/[\u0000-\u001f].*$/, '');
       }
     } catch {
       /* ignore */
     }
-    return { stepCount, workspace, cascadeId: tm?.cascade_id || null };
+    const cascadeId = typeof tm?.cascade_id === 'string' ? tm.cascade_id : null;
+    return { stepCount, workspace, cascadeId };
   } catch {
     return null;
   } finally {
@@ -246,18 +327,58 @@ function readUnindexedMeta(file) {
   }
 }
 
+export interface AntigravityConversation {
+  sessionId: string;
+  title?: string | null;
+  cwd?: string | null;
+  models?: string[];
+  lastModified?: number | null;
+  agentName?: string;
+  depth?: number;
+  file?: string;
+  parentId?: string;
+}
+
+export interface AntigravityFile {
+  sessionId: string;
+  file: string;
+  root: string;
+  project: string;
+  cwd: string | null;
+  mtimeMs: number;
+  size: number;
+  title: string;
+  stepCount: number | null;
+  agentName: string;
+  parentId: string;
+  depth: number;
+  lastModified: number | null;
+  unindexed?: boolean;
+}
+
+interface AntigravityListing {
+  title: string;
+  stepCount: number | null;
+  agentName: string;
+  parentId: string;
+  depth: number;
+  lastModified: number | null;
+  unindexed?: boolean;
+}
+
 /**
  * List Antigravity conversations across one or more data roots
  * (e.g. ~/.gemini/antigravity and ~/.gemini/antigravity-cli).
  * Scans conversations/*.db directly as well, so conversations missing from
  * conversation_summaries.db are not dropped.
  */
-export function listAntigravityFiles(roots) {
-  const dirs = [].concat(roots || []).filter(Boolean);
-  const out = [];
+export function listAntigravityFiles(roots: string | readonly (string | null | undefined)[] | null | undefined): AntigravityFile[] {
+  const rawRoots: unknown[] = Array.isArray(roots) ? roots : roots ? [roots] : [];
+  const dirs = rawRoots.filter((r): r is string => typeof r === 'string' && r.length > 0);
+  const out: AntigravityFile[] = [];
   for (const agDir of dirs) {
     const convDir = path.join(agDir, 'conversations');
-    let files = [];
+    let files: string[] = [];
     try {
       files = fs.readdirSync(convDir).filter((f) => f.endsWith('.db'));
     } catch {
@@ -267,18 +388,19 @@ export function listAntigravityFiles(roots) {
     for (const f of files) {
       const id = f.slice(0, -3);
       const file = path.join(convDir, f);
-      let st = null;
+      let st: fs.Stats | null = null;
       try {
         st = fs.statSync(file);
       } catch {
         continue;
       }
+      if (!st) continue;
       const r = summaries.get(id);
-      let workspace = null;
-      let listing = null;
+      let workspace: string | null = null;
+      let listing: AntigravityListing;
       if (r) {
         try {
-          const arr = JSON.parse(r.workspace_uris || '[]');
+          const arr: unknown = JSON.parse(r.workspace_uris || '[]');
           if (Array.isArray(arr) && arr[0]) workspace = String(arr[0]).replace(/^file:\/\//, '');
         } catch {
           /* ignore */
@@ -314,15 +436,17 @@ export function listAntigravityFiles(roots) {
 
 // ---------------------------------------------------------------- session parse
 
-function buildSession(conv, { db }) {
-  const rows = db.prepare('select idx, step_type, status, step_payload, metadata, error_details from steps order by idx').all();
-  const steps = [];
+function buildSession(conv: AntigravityConversation, { db }: { db: DatabaseSync }): Session {
+  const rows = db
+    .prepare('select idx, step_type, status, step_payload, metadata, error_details from steps order by idx')
+    .all() as unknown as AntigravityStepRow[];
+  const steps: DecodedStep[] = [];
   for (const r of rows) {
     const rec = decodeStep(r);
     if (!rec) continue;
     // error details?
     if (r.error_details) {
-      const strs = collectStrings(Buffer.from(r.error_details)).filter((s) => s.length > 2);
+      const strs = collectStrings(toBuffer(r.error_details)).filter((s) => s.length > 2);
       if (strs.length) rec.error = strs.join(' ').slice(0, 500);
     }
     steps.push(rec);
@@ -330,18 +454,19 @@ function buildSession(conv, { db }) {
 
   const sessionId = conv.sessionId;
   const cwd = conv.cwd || null;
+  const models = conv.models || [];
 
   // ---- turns: user messages (14) and notifications (101) start a turn
-  const turns = [];
-  const spans = [];
-  const errors = [];
-  const contentIndex = [];
-  const llmSpans = [];
+  const turns: Turn[] = [];
+  const spans: Span[] = [];
+  const errors: SessionError[] = [];
+  const contentIndex: ContentItem[] = [];
+  const llmSpans: Span[] = [];
   let curTurn = -1;
 
-  const startTurn = (rec, kind) => {
+  const startTurn = (rec: { ts: number | null; text?: string }, kind: TurnKind): void => {
     const startTs = rec.ts ?? 0;
-    const turn = {
+    const turn: Turn = {
       id: `turn-${turns.length}`,
       index: turns.length,
       promptId: null,
@@ -382,7 +507,7 @@ function buildSession(conv, { db }) {
     curTurn = turn.index;
   };
 
-  let lastLlmSpan = null;
+  let lastLlmSpan: Span | null = null;
   for (const rec of steps) {
     if (rec.stepType === 14) {
       startTurn(rec, 'user');
@@ -403,12 +528,12 @@ function buildSession(conv, { db }) {
       const tokens = rec.usage || zeroTokens();
       const thinkingChars = (rec.thinking || '').length;
       const textChars = (rec.text || '').length;
-      const span = {
+      const span: Span = {
         id: spanId,
         parentId: `turn-${curTurn}`,
         kind: 'llm',
-        name: conv.models[0] || 'llm_request',
-        label: conv.models[0] || 'unknown model',
+        name: models[0] || 'llm_request',
+        label: models[0] || 'unknown model',
         startTs,
         endTs,
         durationMs: Math.max(0, endTs - startTs),
@@ -416,7 +541,7 @@ function buildSession(conv, { db }) {
         turnIndex: curTurn,
         tokens,
         detail: {
-          model: conv.models[0] || null,
+          model: models[0] || null,
           requestId: null,
           querySource: null,
           stopReason: null,
@@ -453,7 +578,7 @@ function buildSession(conv, { db }) {
       const spanId = `tool-${callId}`;
       const startTs = rec.ts ?? 0;
       const endTs = Math.max(rec.endTs ?? startTs, startTs);
-      let args = {};
+      let args: unknown = {};
       try {
         args = JSON.parse(rec.call.argsRaw || '{}');
       } catch {
@@ -499,9 +624,10 @@ function buildSession(conv, { db }) {
       contentIndex.push({ spanId, category: 'tool_result', subcategory: category, chars: output.length, ts: endTs, label: `${toolName}${summary ? ` · ${truncate(summary, 60)}` : ''}` });
       contentIndex.push({ spanId, category: 'tool_use', subcategory: null, chars: argsText.length, ts: startTs, label: `${toolName} args` });
       if (lastLlmSpan) {
-        lastLlmSpan.detail.toolUses++;
-        lastLlmSpan.detail.toolUseIds.push(callId);
-        lastLlmSpan.detail.toolUseChars += argsText.length;
+        const detail: SpanDetail = lastLlmSpan.detail || {};
+        detail.toolUses = (detail.toolUses ?? 0) + 1;
+        detail.toolUseIds = [...(detail.toolUseIds ?? []), callId];
+        detail.toolUseChars = (detail.toolUseChars ?? 0) + argsText.length;
       }
       if (rec.error) {
         errors.push({
@@ -528,24 +654,24 @@ function buildSession(conv, { db }) {
   }
   for (const s of spans) {
     if (s.kind === 'turn') {
-      s.endTs = turns[s.turnIndex]?.endTs ?? s.endTs;
+      s.endTs = turns[s.turnIndex as number]?.endTs ?? s.endTs;
       s.durationMs = 0;
     }
   }
 
   const tokens = sumTokens(llmSpans.map((s) => s.tokens));
-  const startTs = turns.length ? Math.min(...turns.map((t) => t.startTs)) : steps.length ? steps[0].ts || 0 : conv.lastModified || 0;
+  const startTs = turns.length ? Math.min(...turns.map((t) => t.startTs)) : steps.length ? steps[0]?.ts || 0 : conv.lastModified || 0;
   const endTs = Math.max(...turns.map((t) => t.endTs), ...spans.map((s) => s.endTs || 0), startTs);
   const title = conv.title || truncate((turns.find((t) => t.kind === 'user')?.prompt || sessionId).replace(/\s+/g, ' ').trim(), 60);
 
-  const session = {
+  const session: SessionDraft = {
     sessionId,
     title,
     project: cwd,
     cwd,
     version: 'antigravity',
     gitBranch: null,
-    models: conv.models,
+    models,
     startedAt: startTs ? new Date(startTs).toISOString() : null,
     endedAt: endTs ? new Date(endTs).toISOString() : null,
     startTs,
@@ -557,6 +683,8 @@ function buildSession(conv, { db }) {
       turns: turns.length,
       llmCalls: llmSpans.length,
       toolCalls: spans.filter((s) => s.kind === 'tool').length,
+      skillCalls: 0,
+      allCalls: 0,
       subagents: 0,
       errors: errors.length,
       toolErrors: spans.filter((s) => s.kind === 'tool' && s.isError).length,
@@ -565,20 +693,21 @@ function buildSession(conv, { db }) {
     spans,
     errors,
     subagents: [],
-    contextShape: null,
+    contextShape: null as ContextShape | null,
     contentIndex,
     source: 'antigravity',
   };
-  applyCallStats(session);
-  syncTurnCallCounts(session);
-  return session;
+  const finalized = applyCallStats(session);
+  syncTurnCallCounts(finalized);
+  return finalized;
 }
 
-function readModelsFromDb(db) {
-  const models = [];
+function readModelsFromDb(db: DatabaseSync): string[] {
+  const models: string[] = [];
   try {
-    for (const r of db.prepare('select data from gen_metadata').all()) {
-      const f1 = getField(Buffer.from(r.data), 1);
+    const rows = db.prepare('select data from gen_metadata').all() as unknown as { data?: unknown }[];
+    for (const r of rows) {
+      const f1 = getField(toBuffer(r.data), 1);
       const m = f1 ? getField(f1, 19)?.toString('utf8') : null;
       if (m && !models.includes(m)) models.push(m);
     }
@@ -589,12 +718,15 @@ function readModelsFromDb(db) {
 }
 
 /** Parse one Antigravity conversation (and its child conversations as subagents). */
-export function parseAntigravityConversation(file, { conv, children = [] } = {}) {
+export function parseAntigravityConversation(
+  file: string,
+  { conv, children = [] }: { conv: AntigravityConversation; children?: AntigravityConversation[] }
+): Session {
   const db = new DatabaseSync(file, { readOnly: true });
-  let session;
+  let session: Session;
   try {
     const models = readModelsFromDb(db);
-    const meta = { ...conv, models };
+    const meta: AntigravityConversation = { ...conv, models };
     session = buildSession(meta, { db });
   } finally {
     db.close();
@@ -602,20 +734,22 @@ export function parseAntigravityConversation(file, { conv, children = [] } = {})
   if (!children.length) return session;
 
   for (const child of children) {
-    if (!child.file) continue;
-    let cdb;
-    let cs;
+    const childFile = child.file;
+    if (!childFile) continue;
+    let cdb: DatabaseSync | undefined;
+    let cs: Session | undefined;
     try {
-      cdb = new DatabaseSync(child.file, { readOnly: true });
+      cdb = new DatabaseSync(childFile, { readOnly: true });
       cs = buildSession({ ...child, models: readModelsFromDb(cdb) }, { db: cdb });
     } catch {
       continue;
     } finally {
       cdb?.close();
     }
+    if (!cs) continue;
     const agentSpanId = `agent-${cs.sessionId}`;
-    let parentTurnIndex = null;
-    let parentSpanId = null;
+    let parentTurnIndex: number | null = null;
+    let parentSpanId: string | null = null;
     for (const t of session.turns) {
       if (cs.startTs >= t.startTs) {
         parentTurnIndex = t.index;
@@ -647,7 +781,7 @@ export function parseAntigravityConversation(file, { conv, children = [] } = {})
         toolCalls: cs.stats.toolCalls,
         tokens: cs.tokens,
         finished: true,
-        transcript: path.basename(child.file),
+        transcript: path.basename(childFile),
       },
     });
     for (const sp of cs.spans) {

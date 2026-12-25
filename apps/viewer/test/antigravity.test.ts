@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseAntigravityConversation } from '../lib/antigravity.mjs';
+import { parseAntigravityConversation } from '../lib/antigravity.ts';
+import type { CallStats } from '../public/types.ts';
 
-const byToolMap = (stats) => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
+const byToolMap = (stats: CallStats): Record<string, number> => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
 
 // Minimal protobuf wire encoder for synthetic Antigravity step payloads.
-function varint(n) {
-  const bytes = [];
+function varint(n: number): Buffer {
+  const bytes: number[] = [];
   let v = BigInt(n);
   do {
     let b = Number(v & 0x7fn);
@@ -20,13 +21,19 @@ function varint(n) {
   } while (v);
   return Buffer.from(bytes);
 }
-const fieldVarint = (field, value) => Buffer.concat([varint((field << 3) | 0), varint(value)]);
-const fieldBytes = (field, value) => {
+const fieldVarint = (field: number, value: number): Buffer => Buffer.concat([varint((field << 3) | 0), varint(value)]);
+const fieldBytes = (field: number, value: Buffer | string): Buffer => {
   const b = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
   return Buffer.concat([varint((field << 3) | 2), varint(b.length), b]);
 };
 
-function envPayload(ms, call) {
+interface TestCall {
+  id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+}
+
+function envPayload(ms: number, call?: TestCall): Buffer {
   const ts = Buffer.concat([fieldVarint(1, Math.floor(ms / 1000)), fieldVarint(2, (ms % 1000) * 1_000_000)]);
   const parts = [fieldBytes(1, ts)];
   if (call) {
@@ -40,10 +47,10 @@ function envPayload(ms, call) {
   return Buffer.concat(parts);
 }
 
-const userStep = (ms, text) => Buffer.concat([fieldVarint(1, 14), fieldBytes(5, envPayload(ms)), fieldBytes(19, fieldBytes(2, text))]);
-const toolStep = (ms, call) => Buffer.concat([fieldVarint(1, 3), fieldBytes(5, envPayload(ms, call))]);
+const userStep = (ms: number, text: string): Buffer => Buffer.concat([fieldVarint(1, 14), fieldBytes(5, envPayload(ms)), fieldBytes(19, fieldBytes(2, text))]);
+const toolStep = (ms: number, call: TestCall): Buffer => Buffer.concat([fieldVarint(1, 3), fieldBytes(5, envPayload(ms, call))]);
 
-function writeConversationDb(file, steps) {
+function writeConversationDb(file: string, steps: Buffer[]): void {
   const db = new DatabaseSync(file);
   db.exec(`
     create table steps (idx integer primary key, step_type integer, status integer, step_payload blob, metadata blob, error_details blob);
@@ -117,8 +124,8 @@ test('Antigravity: Skill + multiple tools + subagent + unknown tool name', (t) =
   assert.equal(session.callStats.allCalls, toolSpans.length);
   assert.equal(session.callStats.byTool.some((x) => x.name === 'Skill'), false);
   assert.equal(toolSpans.filter((s) => s.toolName === 'Skill').length, 2);
-  assert.equal(session.spans.find((s) => s.id === 'tool-p7').toolName, 'unknown');
-  assert.equal(session.spans.find((s) => s.id === 'agent-child-1:tool-c5').toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'tool-p7')?.toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'agent-child-1:tool-c5')?.toolName, 'unknown');
   assert.equal(session.turns[0].toolCount, 10);
   assert.equal(session.turns[0].skillCount, 2);
 });

@@ -1,20 +1,27 @@
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseSessionFile, toBundle } from '../lib/transcript.mjs';
+import { parseSessionFile, toBundle } from '../lib/transcript.ts';
+import type { CallStats } from '../public/types.ts';
 
-const iso = (ms) => new Date(ms).toISOString();
-const byToolMap = (stats) => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
-const toolUse = (id, name, input = {}) => ({ type: 'tool_use', id, ...(name === undefined ? {} : { name }), input });
+const iso = (ms: number): string => new Date(ms).toISOString();
+const byToolMap = (stats: CallStats): Record<string, number> => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
+const toolUse = (id: string, name: string | undefined, input: Record<string, unknown> = {}): Record<string, unknown> => ({
+  type: 'tool_use',
+  id,
+  ...(name === undefined ? {} : { name }),
+  input,
+});
 
-function writeJsonl(file, entries) {
+function writeJsonl(file: string, entries: unknown[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
 }
 
-function makeProject(t) {
+function makeProject(t: TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlens-claude-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -103,8 +110,8 @@ test('Claude Code transcript: Skill + multiple tools + subagent + unknown tool n
   assert.equal(session.callStats.allCalls, toolSpans.length);
   assert.equal(session.callStats.byTool.some((x) => x.name === 'Skill'), false);
   assert.equal(toolSpans.filter((s) => s.toolName === 'Skill' && s.toolCategory === 'skill').length, 2);
-  assert.equal(session.spans.find((s) => s.id === 'tool-t7').toolName, 'unknown');
-  assert.equal(session.spans.find((s) => s.id === 'agent-child1:tool-s5').toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'tool-t7')?.toolName, 'unknown');
+  assert.equal(session.spans.find((s) => s.id === 'agent-child1:tool-s5')?.toolName, 'unknown');
 
   // Turn counts use the same unified spans.
   assert.equal(session.turns.length, 1);

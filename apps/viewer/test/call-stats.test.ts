@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeCallStats, computeSpanStats, applyCallStats, syncTurnCallCounts, isSkillSpan, normalizeToolName } from '../public/call-stats.js';
+import { computeCallStats, computeSpanStats, applyCallStats, syncTurnCallCounts, isSkillSpan, normalizeToolName } from '../public/call-stats.ts';
+import type { CallStats, CallStatsSpan, SessionStats } from '../public/types.ts';
 
-const tool = (name, extra = {}) => ({ kind: 'tool', toolName: name, toolCategory: 'other', ...extra });
-const byToolMap = (stats) => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
+const tool = (name: string | null | undefined, extra: Record<string, unknown> = {}): CallStatsSpan => ({
+  kind: 'tool',
+  toolName: name,
+  toolCategory: 'other',
+  ...extra,
+});
+const byToolMap = (stats: CallStats): Record<string, number> => Object.fromEntries(stats.byTool.map((x) => [x.name, x.count]));
 
 test('computeCallStats: Skill is separate and Tool excludes Skill; allCalls is the explicit sum', () => {
   const spans = [
@@ -47,7 +53,7 @@ test('computeCallStats: missing / blank tool names become one unknown bucket and
 });
 
 test('computeCallStats: ignores non-tool spans and counts each visible tool span once', () => {
-  const spans = [
+  const spans: CallStatsSpan[] = [
     { kind: 'turn' },
     { kind: 'llm', toolName: 'Bash' },
     { kind: 'subagent', toolName: 'Read' },
@@ -80,11 +86,7 @@ test('normalizeToolName / isSkillSpan helpers', () => {
 });
 
 test('computeSpanStats / applyCallStats / syncTurnCallCounts derive counts from unified spans', () => {
-  const session = {
-    stats: { turns: 1, errors: 0 },
-    turns: [{ index: 0, toolCount: 99, skillCount: 0 }],
-    subagents: [{ id: 'a' }],
-    spans: [
+  const spans: CallStatsSpan[] = [
       { kind: 'turn', turnIndex: 0 },
       { kind: 'llm', turnIndex: 0 },
       { kind: 'llm', turnIndex: 0, parentId: 'agent-a' },
@@ -93,11 +95,17 @@ test('computeSpanStats / applyCallStats / syncTurnCallCounts derive counts from 
       { ...tool('Skill', { toolCategory: 'skill' }), turnIndex: 0, id: 't2' },
       { ...tool('Read'), turnIndex: 0, id: 't3', parentId: 'agent-a' },
       { ...tool('Bash'), turnIndex: 0, id: 't4', parentId: 'agent-a', isError: true },
-    ],
+  ];
+  const session = {
+    stats: { turns: 1, errors: 0 },
+    turns: [{ index: 0, toolCount: 99, skillCount: 0 }],
+    subagents: [{ id: 'a' }],
+    spans,
   };
-  applyCallStats(session);
-  syncTurnCallCounts(session);
-  assert.deepEqual(session.callStats, {
+  const result = applyCallStats(session);
+  syncTurnCallCounts(result);
+  const stats = result.stats as SessionStats;
+  assert.deepEqual(result.callStats, {
     toolCalls: 3,
     skillCalls: 1,
     allCalls: 4,
@@ -106,14 +114,14 @@ test('computeSpanStats / applyCallStats / syncTurnCallCounts derive counts from 
       { name: 'Bash', count: 1 },
     ],
   });
-  assert.equal(session.stats.llmCalls, 2);
-  assert.equal(session.stats.toolCalls, 3);
-  assert.equal(session.stats.skillCalls, 1);
-  assert.equal(session.stats.allCalls, 4);
-  assert.equal(session.stats.toolErrors, 1);
-  assert.equal(session.stats.subagents, 1);
-  assert.equal(session.turns[0].toolCount, 3);
-  assert.equal(session.turns[0].skillCount, 1);
+  assert.equal(stats.llmCalls, 2);
+  assert.equal(stats.toolCalls, 3);
+  assert.equal(stats.skillCalls, 1);
+  assert.equal(stats.allCalls, 4);
+  assert.equal(stats.toolErrors, 1);
+  assert.equal(stats.subagents, 1);
+  assert.equal(result.turns[0].toolCount, 3);
+  assert.equal(result.turns[0].skillCount, 1);
   assert.deepEqual(computeSpanStats([]), {
     llmCalls: 0,
     subagents: 0,

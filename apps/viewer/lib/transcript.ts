@@ -5,15 +5,152 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { normalizeToolName, computeCallStats, applyCallStats, syncTurnCallCounts } from '../public/call-stats.js';
+import { normalizeToolName, computeCallStats, applyCallStats, syncTurnCallCounts } from '../public/call-stats.ts';
+import type {
+  ContentItem,
+  ContextShape,
+  Cost,
+  CostModel,
+  InputTail,
+  InputTailBlock,
+  InputTailMessage,
+  PermissionDecision,
+  Session,
+  SessionDraft,
+  SessionError,
+  SessionSummary,
+  Span,
+  SubagentInfo,
+  Tokens,
+  ToolCategory,
+  TraceBundle,
+  TraceBundleError,
+  TraceBundleSpan,
+  TraceBundleTurn,
+  TraceBundleTrace,
+  Turn,
+  TurnKind,
+} from '../public/types.ts';
 
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const sha256digest = (s) => `sha256:${sha256(s)}`;
-const hex32 = (s) => sha256(s).slice(0, 32);
-const hex16 = (s) => sha256(s).slice(0, 16);
+const sha256 = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
+const sha256digest = (s: string): string => `sha256:${sha256(s)}`;
+const hex32 = (s: string): string => sha256(s).slice(0, 32);
+const hex16 = (s: string): string => sha256(s).slice(0, 16);
 
-export function readJsonl(file) {
-  const out = [];
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+interface WireUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  output_tokens_details?: { thinking_tokens?: number };
+}
+
+interface WireContentBlock {
+  type?: string;
+  text?: string;
+  thinking?: string;
+  id?: string;
+  name?: string;
+  input?: unknown;
+  content?: unknown;
+  tool_use_id?: string;
+  is_error?: boolean;
+  [key: string]: unknown;
+}
+
+interface WireMessage {
+  id?: string;
+  role?: string;
+  model?: string;
+  usage?: WireUsage;
+  stop_reason?: string | null;
+  content?: string | WireContentBlock[] | null;
+}
+
+interface ApiRequestParams {
+  model?: string;
+  max_tokens?: number;
+  betas?: string[];
+  thinking?: unknown;
+  output_config?: { effort?: string | null };
+}
+
+interface AttachmentInfo {
+  type?: string;
+  files?: unknown[];
+  [key: string]: unknown;
+}
+
+interface ApiRequestShape {
+  system?: { text?: string }[];
+  tools?: { name?: string; description?: string; [key: string]: unknown }[];
+}
+
+interface RawModelUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  thinkingTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  costUSD?: number;
+}
+
+interface CompactionMeta {
+  trigger?: string;
+  preTokens?: number;
+  postTokens?: number;
+  durationMs?: number;
+  [key: string]: unknown;
+}
+
+interface TranscriptEntry {
+  type?: string;
+  timestamp?: string;
+  uuid?: string;
+  requestRef?: string;
+  isMeta?: boolean;
+  isSidechain?: boolean;
+  agentId?: string;
+  toolUseId?: string;
+  thinkingDurationMs?: number;
+  promptId?: string;
+  effort?: string;
+  durationMs?: number;
+  messageCount?: number;
+  subtype?: string;
+  compactMetadata?: CompactionMeta;
+  toolUseResult?: { stdout?: string; stderr?: string; [key: string]: unknown } | null;
+  permissionDecision?: PermissionDecision | null;
+  attachment?: AttachmentInfo;
+  cwd?: string;
+  version?: string;
+  gitBranch?: string;
+  aiTitle?: string;
+  lastPrompt?: string;
+  id?: string;
+  params?: ApiRequestParams;
+  querySource?: string;
+  tail?: string[];
+  hash?: string;
+  message?: WireMessage;
+  shape?: ApiRequestShape;
+  shapeHash?: string | null;
+  totalCostUSD?: number;
+  hasUnknownModelCost?: boolean;
+  modelUsage?: Record<string, RawModelUsage>;
+  totalAPIDuration?: number;
+  totalToolDuration?: number;
+  [key: string]: unknown;
+}
+
+export function readJsonl(file: string): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
@@ -23,7 +160,7 @@ export function readJsonl(file) {
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
     try {
-      out.push(JSON.parse(line));
+      out.push(JSON.parse(line) as TranscriptEntry);
     } catch {
       /* skip malformed line */
     }
@@ -31,7 +168,7 @@ export function readJsonl(file) {
   return out;
 }
 
-function extractUsage(u) {
+function extractUsage(u: WireUsage | null | undefined): Tokens | null {
   if (!u) return null;
   return {
     input: u.input_tokens ?? 0,
@@ -42,8 +179,8 @@ function extractUsage(u) {
   };
 }
 
-const zeroTokens = () => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
-function addTokens(a, b) {
+const zeroTokens = (): Tokens => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 });
+function addTokens(a: Tokens, b: Tokens | null | undefined): Tokens {
   if (!b) return a;
   a.input += b.input || 0;
   a.output += b.output || 0;
@@ -52,23 +189,24 @@ function addTokens(a, b) {
   a.reasoning += b.reasoning || 0;
   return a;
 }
-function sumTokens(list) {
+function sumTokens(list: readonly (Tokens | null | undefined)[]): Tokens {
   const t = zeroTokens();
   for (const x of list) if (x) addTokens(t, x);
   return t;
 }
 
-function flattenContent(content) {
+function flattenContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
-      .map((b) => {
+      .map((b: unknown) => {
         if (typeof b === 'string') return b;
         if (!b || typeof b !== 'object') return '';
-        if (b.type === 'text') return b.text || '';
-        if (b.type === 'image') return '[image]';
-        if (b.type === 'document') return '[document]';
-        if (b.type === 'tool_result') return flattenContent(b.content);
+        const block = b as WireContentBlock;
+        if (block.type === 'text') return typeof block.text === 'string' ? block.text : '';
+        if (block.type === 'image') return '[image]';
+        if (block.type === 'document') return '[document]';
+        if (block.type === 'tool_result') return flattenContent(block.content);
         return '';
       })
       .filter(Boolean)
@@ -77,7 +215,7 @@ function flattenContent(content) {
   return content == null ? '' : String(content);
 }
 
-function classifyTool(name) {
+function classifyTool(name: string): { category: ToolCategory; retrieval: boolean } {
   switch (name) {
     case 'Read':
     case 'NotebookRead':
@@ -108,12 +246,12 @@ function classifyTool(name) {
   }
 }
 
-const truncate = (s, n = 4000) => {
+const truncate = (s: unknown, n = 4000): string => {
   if (typeof s !== 'string') return '';
   return s.length > n ? `${s.slice(0, n)}\n… [truncated ${s.length - n} chars]` : s;
 };
 
-function promptKind(text) {
+function promptKind(text: string): TurnKind | null {
   if (!text) return null;
   const t = text.trimStart();
   if (t.startsWith('<local-command-caveat>') || t.startsWith('<system-reminder>')) return null;
@@ -127,41 +265,52 @@ const INPUT_PREVIEW = 800;
 const INPUT_MAX_MESSAGES = 8;
 
 /** Compact one api-request-blob message (wire content) for the detail panel. */
-function summarizeBlobMessage(msg) {
-  const content = msg?.content;
-  const parts = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
-  const blocks = [];
+function summarizeBlobMessage(msg: unknown): InputTailMessage {
+  const m: JsonRecord = isRecord(msg) ? msg : {};
+  const content = m.content;
+  const parts: unknown[] = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
+  const blocks: InputTailBlock[] = [];
   for (const b of parts) {
     if (!b || typeof b !== 'object') continue;
-    if (b.type === 'text') {
-      const s = b.text || '';
+    const blk = b as WireContentBlock;
+    if (blk.type === 'text') {
+      const s = typeof blk.text === 'string' ? blk.text : '';
       blocks.push({ type: 'text', chars: s.length, preview: s.slice(0, INPUT_PREVIEW) });
-    } else if (b.type === 'thinking') {
-      const s = b.thinking || '';
+    } else if (blk.type === 'thinking') {
+      const s = typeof blk.thinking === 'string' ? blk.thinking : '';
       blocks.push({ type: 'thinking', chars: s.length, preview: s.slice(0, INPUT_PREVIEW) });
-    } else if (b.type === 'tool_use') {
-      const s = JSON.stringify(b.input ?? {});
-      blocks.push({ type: 'tool_use', name: b.name || '?', chars: s.length, preview: s.slice(0, INPUT_PREVIEW) });
-    } else if (b.type === 'tool_result') {
-      const s = flattenContent(b.content);
-      blocks.push({ type: 'tool_result', chars: s.length, preview: s.slice(0, INPUT_PREVIEW), isError: !!b.is_error });
+    } else if (blk.type === 'tool_use') {
+      const s = JSON.stringify(blk.input ?? {});
+      blocks.push({
+        type: 'tool_use',
+        name: typeof blk.name === 'string' && blk.name ? blk.name : '?',
+        chars: s.length,
+        preview: s.slice(0, INPUT_PREVIEW),
+      });
+    } else if (blk.type === 'tool_result') {
+      const s = flattenContent(blk.content);
+      blocks.push({ type: 'tool_result', chars: s.length, preview: s.slice(0, INPUT_PREVIEW), isError: !!blk.is_error });
     } else {
-      const s = JSON.stringify(b);
-      blocks.push({ type: b.type || 'other', chars: s.length, preview: s.slice(0, INPUT_PREVIEW) });
+      const s = JSON.stringify(blk) ?? '';
+      blocks.push({
+        type: typeof blk.type === 'string' && blk.type ? blk.type : 'other',
+        chars: s.length,
+        preview: s.slice(0, INPUT_PREVIEW),
+      });
     }
   }
   return {
-    role: msg?.role || '?',
+    role: typeof m.role === 'string' && m.role ? m.role : '?',
     chars: blocks.reduce((a, b) => a + b.chars, 0),
     blocks,
   };
 }
 
 /** Resolve the messages a request added (api-request.tail -> api-request-blob). */
-function summarizeInputTail(hashes, blobs) {
+function summarizeInputTail(hashes: string[] | undefined, blobs: Map<string, unknown>): InputTail {
   const list = Array.isArray(hashes) ? hashes : [];
   let missing = 0;
-  const messages = [];
+  const messages: InputTailMessage[] = [];
   for (const h of list) {
     const msg = blobs.get(h);
     if (!msg) {
@@ -177,27 +326,145 @@ function summarizeInputTail(hashes, blobs) {
   };
 }
 
+interface ApiRequestInfo {
+  ts: number | null;
+  model: string | null;
+  querySource: string | null;
+  maxTokens: number | null;
+  betas: string[];
+  thinking: unknown;
+  effort: string | null;
+}
+
+interface ToolResultInfo {
+  ts: number | null;
+  is_error: boolean;
+  content: string;
+  toolUseResult: TranscriptEntry['toolUseResult'];
+  permissionDecision: PermissionDecision | null;
+}
+
+interface LlmAccumulator {
+  key: string | undefined;
+  requestId: string | undefined;
+  startTs: number | null;
+  endTs: number | null;
+  model: string | null;
+  querySource: string | null;
+  usage: Tokens | null;
+  stopReason: string | null;
+  thinking: string[];
+  texts: string[];
+  toolUseIds: string[];
+  thinkingMs: number;
+  thinkingChars: number;
+  textChars: number;
+  toolUseChars: number;
+  effort: string | null;
+  maxTokens: number | null;
+  betas: string[];
+  paramsModel: string | null;
+}
+
+export interface ParsedLlmCall extends Omit<LlmAccumulator, 'startTs' | 'endTs' | 'usage'> {
+  startTs: number;
+  endTs: number;
+  durationMs: number;
+  tokens: Tokens;
+  inputTail: InputTail;
+}
+
+interface RawToolUse {
+  id: string;
+  name: string;
+  input: unknown;
+  ts: number | null;
+  requestKey: string | undefined;
+}
+
+export interface ParsedToolCall {
+  id: string;
+  name: string;
+  category: ToolCategory;
+  retrieval: boolean;
+  startTs: number;
+  endTs: number;
+  durationMs: number;
+  pending: boolean;
+  input: string;
+  inputFull: string;
+  isError: boolean;
+  outputChars: number;
+  inputChars: number;
+  output: string;
+  stderr: string;
+  permissionDecision: PermissionDecision | null;
+  requestKey: string | undefined;
+}
+
+export interface ParsedPrompt {
+  uuid: string | undefined;
+  promptId: string | null;
+  ts: number | null;
+  kind: TurnKind;
+  text: string;
+  textLength: number;
+  isSidechain: boolean;
+  agentId: string | null;
+}
+
+export interface ParsedTurnDuration {
+  ts: number | null;
+  durationMs: number;
+  messageCount: number | undefined;
+}
+
+export interface ParsedCompact {
+  ts: number | null;
+  meta: CompactionMeta;
+}
+
+export interface ParsedAttachment {
+  ts: number | null;
+  type: string;
+  chars: number;
+  label: string;
+}
+
+export interface ParsedEntries {
+  llmCalls: ParsedLlmCall[];
+  toolCalls: ParsedToolCall[];
+  prompts: ParsedPrompt[];
+  turnDurations: ParsedTurnDuration[];
+  compacts: ParsedCompact[];
+  attachments: ParsedAttachment[];
+  costState: TranscriptEntry | null;
+  models: string[];
+  firstTs: number | null;
+  lastTs: number | null;
+}
+
 /**
  * Parse one transcript (main session or subagent sidechain) into normalized pieces.
  */
-export function parseEntries(entries) {
-  const apiReq = new Map(); // id -> {ts, model, querySource}
-  const callStarted = new Map(); // toolUseId -> ts
-  const toolResults = new Map(); // toolUseId -> {ts, is_error, content, toolUseResult}
-  const llmByReq = new Map(); // key -> llm call
-  const toolUses = [];
-  const prompts = [];
-  const turnDurations = [];
-  const compacts = [];
-  const attachments = [];
-  const blobMsgs = new Map(); // blob hash -> message (wire content of one request message)
-  const requestTails = new Map(); // api-request id -> tail hashes (messages added for that request)
-  let costState = null;
-  const models = new Set();
+export function parseEntries(entries: TranscriptEntry[]): ParsedEntries {
+  const apiReq = new Map<string | undefined, ApiRequestInfo>(); // id -> {ts, model, querySource}
+  const callStarted = new Map<string, number | null>(); // toolUseId -> ts
+  const toolResults = new Map<string, ToolResultInfo>(); // toolUseId -> {ts, is_error, content, toolUseResult}
+  const llmByReq = new Map<string | undefined, LlmAccumulator>(); // key -> llm call
+  const toolUses: RawToolUse[] = [];
+  const prompts: ParsedPrompt[] = [];
+  const turnDurations: ParsedTurnDuration[] = [];
+  const compacts: ParsedCompact[] = [];
+  const attachments: ParsedAttachment[] = [];
+  const blobMsgs = new Map<string, unknown>(); // blob hash -> message (wire content of one request message)
+  const requestTails = new Map<string | undefined, string[]>(); // api-request id -> tail hashes (messages added for that request)
+  let costState: TranscriptEntry | null = null;
+  const models = new Set<string>();
   let firstTs = Infinity;
   let lastTs = -Infinity;
 
-  const touch = (ts) => {
+  const touch = (ts: number | null): void => {
     if (typeof ts === 'number' && !Number.isNaN(ts)) {
       if (ts < firstTs) firstTs = ts;
       if (ts > lastTs) lastTs = ts;
@@ -280,8 +547,8 @@ export function parseEntries(entries) {
           llmByReq.set(key, llm);
         }
         if (typeof ts === 'number') {
-          if (ts < llm.startTs) llm.startTs = ts;
-          if (ts > llm.endTs) llm.endTs = ts;
+          if (llm.startTs === null || ts < llm.startTs) llm.startTs = ts;
+          if (llm.endTs === null || ts > llm.endTs) llm.endTs = ts;
         }
         if (!llm.usage) llm.usage = extractUsage(m.usage);
         if (m.model) {
@@ -290,7 +557,7 @@ export function parseEntries(entries) {
         }
         if (m.stop_reason) llm.stopReason = m.stop_reason;
         if (d.thinkingDurationMs) llm.thinkingMs += d.thinkingDurationMs;
-        const content = Array.isArray(m.content) ? m.content : [];
+        const content: WireContentBlock[] = Array.isArray(m.content) ? m.content : [];
         for (const b of content) {
           if (!b || typeof b !== 'object') continue;
           if (b.type === 'thinking' && b.thinking) {
@@ -318,13 +585,15 @@ export function parseEntries(entries) {
           for (const b of content) {
             if (b && typeof b === 'object' && b.type === 'tool_result') {
               hasToolResult = true;
-              toolResults.set(b.tool_use_id, {
-                ts,
-                is_error: !!b.is_error,
-                content: flattenContent(b.content),
-                toolUseResult: d.toolUseResult ?? null,
-                permissionDecision: d.permissionDecision ?? null,
-              });
+              if (b.tool_use_id) {
+                toolResults.set(b.tool_use_id, {
+                  ts,
+                  is_error: !!b.is_error,
+                  content: flattenContent(b.content),
+                  toolUseResult: d.toolUseResult ?? null,
+                  permissionDecision: d.permissionDecision ?? null,
+                });
+              }
             }
           }
           if (hasToolResult) break;
@@ -352,7 +621,7 @@ export function parseEntries(entries) {
 
   // LLM calls
   const llmCalls = [...llmByReq.values()]
-    .map((l) => {
+    .map((l): ParsedLlmCall => {
       const startTs = l.startTs ?? l.endTs ?? 0;
       const endTs = l.endTs ?? startTs;
       return {
@@ -367,12 +636,12 @@ export function parseEntries(entries) {
     .filter((l) => l.endTs > 0);
 
   // Tool calls
-  const toolCalls = toolUses.map((t) => {
+  const toolCalls = toolUses.map((t): ParsedToolCall => {
     const res = toolResults.get(t.id);
     const startTs = callStarted.get(t.id) ?? t.ts ?? 0;
     const endTs = res?.ts ?? null;
     const { category, retrieval } = classifyTool(t.name);
-    const input = t.input && typeof t.input === 'object' ? t.input : {};
+    const input: Record<string, unknown> = t.input && typeof t.input === 'object' ? (t.input as Record<string, unknown>) : {};
     const output = res?.toolUseResult?.stdout || res?.content || '';
     const stderr = res?.toolUseResult?.stderr || '';
     const outputChars = res ? flattenContent(res.content).length : 0;
@@ -412,7 +681,7 @@ export function parseEntries(entries) {
   };
 }
 
-function summarizeInput(name, input) {
+function summarizeInput(name: string, input: Record<string, unknown>): string {
   if (name === 'Bash') {
     return input.command ? truncate(String(input.command), 300) : '';
   }
@@ -438,7 +707,7 @@ function summarizeInput(name, input) {
 /**
  * Parse a full session (main transcript + subagent sidechains).
  */
-export function parseSessionFile(file, { projectDir } = {}) {
+export function parseSessionFile(file: string, { projectDir }: { projectDir?: string } = {}): Session {
   const sessionId = path.basename(file, '.jsonl');
   const entries = readJsonl(file);
   const main = parseEntries(entries);
@@ -448,9 +717,9 @@ export function parseSessionFile(file, { projectDir } = {}) {
   const meta = extractSessionMeta(entries, sessionId, dir);
 
   // spans: turns + llm + tool
-  const spans = [];
-  const turns = [];
-  const errors = [];
+  const spans: Span[] = [];
+  const turns: Turn[] = [];
+  const errors: SessionError[] = [];
 
   const prompts = main.prompts.slice().sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
 
@@ -461,7 +730,7 @@ export function parseSessionFile(file, { projectDir } = {}) {
     end: prompts[i + 1]?.ts ?? Infinity,
   }));
 
-  const findTurn = (ts) => {
+  const findTurn = (ts: number): number => {
     let found = -1;
     for (const b of turnBounds) {
       if (ts >= b.start) found = b.index;
@@ -473,7 +742,7 @@ export function parseSessionFile(file, { projectDir } = {}) {
   for (let i = 0; i < prompts.length; i++) {
     const p = prompts[i];
     const spanId = `turn-${i}`;
-    const turn = {
+    const turn: Turn = {
       id: spanId,
       index: i,
       promptId: p.promptId,
@@ -637,11 +906,11 @@ export function parseSessionFile(file, { projectDir } = {}) {
   }
 
   // subagents
-  const subContent = [];
+  const subContent: ContentItem[] = [];
   const subagents = loadSubagents(dir, sessionId, spans, turns, main, errors, subContent);
 
   // turn ends: max(end of children, turn_duration entries) — computed after subagents are attached
-  const turnDurationByEnd = main.turnDurations.slice().sort((a, b) => a.ts - b.ts);
+  const turnDurationByEnd = main.turnDurations.slice().sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
   for (const t of turns) {
     const next = turns[t.index + 1]?.startTs ?? Infinity;
     let end = t.startTs;
@@ -652,13 +921,14 @@ export function parseSessionFile(file, { projectDir } = {}) {
       }
     }
     for (const td of turnDurationByEnd) {
-      if (td.ts >= t.startTs && td.ts < next) {
+      if (td.ts != null && td.ts >= t.startTs && td.ts < next) {
         end = Math.max(end, td.ts);
       }
     }
     const span = spans.find((s) => s.id === t.id);
     t.endTs = end;
     t.durationMs = Math.max(0, end - t.startTs);
+    if (!span) continue;
     span.endTs = end;
     span.durationMs = t.durationMs;
   }
@@ -698,10 +968,10 @@ export function parseSessionFile(file, { projectDir } = {}) {
 
   // depth
   const byId = new Map(spans.map((s) => [s.id, s]));
-  const depthOf = (s) => {
+  const depthOf = (s: Span): number => {
     let d = 0;
-    let cur = s;
-    const seen = new Set();
+    let cur: Span | undefined = s;
+    const seen = new Set<string>();
     while (cur && cur.parentId && byId.has(cur.parentId) && !seen.has(cur.parentId)) {
       seen.add(cur.parentId);
       cur = byId.get(cur.parentId);
@@ -714,9 +984,9 @@ export function parseSessionFile(file, { projectDir } = {}) {
 
   // ---- context shape (system prompt + tools) ----
   const shapeEntry = entries.find((d) => d.type === 'api-request-shape' && d.shape);
-  let contextShape = null;
-  if (shapeEntry) {
-    const sh = shapeEntry.shape;
+  let contextShape: ContextShape | null = null;
+  if (shapeEntry && shapeEntry.shape) {
+    const sh: ApiRequestShape = shapeEntry.shape;
     const systemBlocks = (sh.system || []).map((b) => ({
       chars: (b.text || '').length,
       preview: truncate((b.text || '').slice(0, 240), 240),
@@ -737,7 +1007,7 @@ export function parseSessionFile(file, { projectDir } = {}) {
   }
 
   // ---- content index (session content, deduped) ----
-  const contentIndex = [];
+  const contentIndex: ContentItem[] = [];
   for (const t of turns) {
     if (t.kind === 'user' || t.kind === 'background' || t.kind === 'command') {
       contentIndex.push({
@@ -779,7 +1049,7 @@ export function parseSessionFile(file, { projectDir } = {}) {
   }
   for (const it of subContent) contentIndex.push(it);
 
-  const session = {
+  const session: SessionDraft = {
     sessionId,
     title: meta.title,
     project: meta.project,
@@ -812,17 +1082,25 @@ export function parseSessionFile(file, { projectDir } = {}) {
     contentIndex,
   };
 
-  applyCallStats(session);
-  syncTurnCallCounts(session);
-  return session;
+  const finalized = applyCallStats(session);
+  syncTurnCallCounts(finalized);
+  return finalized;
 }
 
-function extractSessionMeta(entries, sessionId, dir) {
-  let cwd = null;
-  let version = null;
-  let gitBranch = null;
-  let title = null;
-  let lastPrompt = null;
+interface SessionMeta {
+  title: string;
+  project: string;
+  cwd: string | null;
+  version: string | null;
+  gitBranch: string | null;
+}
+
+function extractSessionMeta(entries: TranscriptEntry[], sessionId: string, dir: string): SessionMeta {
+  let cwd: string | null = null;
+  let version: string | null = null;
+  let gitBranch: string | null = null;
+  let title: string | null = null;
+  let lastPrompt: string | null = null;
   for (const d of entries) {
     if (!cwd && d.cwd) cwd = d.cwd;
     if (!version && d.version) version = d.version;
@@ -840,9 +1118,9 @@ function extractSessionMeta(entries, sessionId, dir) {
   };
 }
 
-function extractCost(costState) {
+function extractCost(costState: TranscriptEntry | null): Cost {
   if (!costState) return { cost_usd: null, cost_source: 'unknown', models: [] };
-  const models = Object.entries(costState.modelUsage || {}).map(([model, u]) => ({
+  const models: CostModel[] = Object.entries(costState.modelUsage || {}).map(([model, u]) => ({
     model,
     inputTokens: u.inputTokens ?? 0,
     outputTokens: u.outputTokens ?? 0,
@@ -860,11 +1138,29 @@ function extractCost(costState) {
   };
 }
 
-function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = []) {
+interface SubagentMeta {
+  agentType?: string;
+  name?: string;
+  description?: string;
+  model?: string;
+  spawnDepth?: number;
+  requestShape?: unknown;
+  finished?: boolean;
+}
+
+function loadSubagents(
+  dir: string,
+  sessionId: string,
+  spans: Span[],
+  turns: Turn[],
+  main: ParsedEntries,
+  errors: SessionError[],
+  subContent: ContentItem[] = []
+): SubagentInfo[] {
   const subDir = path.join(dir, sessionId, 'subagents');
-  const out = [];
+  const out: SubagentInfo[] = [];
   if (!fs.existsSync(subDir)) return out;
-  let files = [];
+  let files: string[] = [];
   try {
     files = fs.readdirSync(subDir).filter((f) => f.endsWith('.jsonl'));
   } catch {
@@ -874,8 +1170,8 @@ function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = 
   for (const f of files) {
     const agentId = f.replace(/^agent-/, '').replace(/\.jsonl$/, '');
     const file = path.join(subDir, f);
-    let entries;
-    let parsed;
+    let entries: TranscriptEntry[];
+    let parsed: ParsedEntries;
     try {
       entries = readJsonl(file);
       parsed = parseEntries(entries);
@@ -885,15 +1181,15 @@ function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = 
     if (!parsed.llmCalls.length && !parsed.toolCalls.length) continue;
 
     // meta
-    let meta = {};
+    let meta: SubagentMeta = {};
     try {
-      meta = JSON.parse(fs.readFileSync(path.join(subDir, `agent-${agentId}.meta.json`), 'utf8'));
+      meta = JSON.parse(fs.readFileSync(path.join(subDir, `agent-${agentId}.meta.json`), 'utf8')) as SubagentMeta;
     } catch {
       /* optional */
     }
 
     // link to parent tool call: any tool_use whose input mentions agentId
-    let parentSpanId = null;
+    let parentSpanId: string | null = null;
     for (const s of spans) {
       if (s.kind === 'tool' && s.detail?.inputFull?.includes(agentId)) {
         parentSpanId = s.id;
@@ -923,7 +1219,7 @@ function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = 
     const tokens = sumTokens(parsed.llmCalls.map((l) => l.tokens));
     const parentSpan = spans.find((s) => s.id === parentSpanId);
     const subTurnIndex = parentSpan?.turnIndex ?? (parentSpanId?.startsWith('turn-') ? Number(parentSpanId.slice(5)) : null);
-    const subSpan = {
+    const subSpan: Span = {
       id: agentSpanId,
       parentId: parentSpanId,
       kind: 'subagent',
@@ -1031,12 +1327,12 @@ function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = 
 
     // content items for the Content Map (scoped to this subagent)
     const agentName = meta.name || meta.agentType || 'subagent';
-    const pushContent = (it) => subContent.push({ ...it, agentId, agentName });
+    const pushContent = (it: ContentItem): number => subContent.push({ ...it, agentId, agentName });
     // the subagent's own task prompt (Claude Code marks it isMeta, so parseEntries skips it)
     for (const e of entries) {
       if (e.type !== 'user') continue;
       const content = e.message?.content;
-      if (Array.isArray(content) && content.some((b) => b && b.type === 'tool_result')) continue;
+      if (Array.isArray(content) && (content as WireContentBlock[]).some((b) => b && b.type === 'tool_result')) continue;
       const text = flattenContent(content);
       if (!text || !text.trim()) continue;
       pushContent({
@@ -1098,10 +1394,19 @@ function loadSubagents(dir, sessionId, spans, turns, main, errors, subContent = 
   return out;
 }
 
+export interface SessionFileInfo {
+  file: string;
+  projectDir: string;
+  project: string;
+  sessionId: string;
+  mtimeMs: number;
+  size: number;
+}
+
 /** List top-level session files across projects. */
-export function listSessionFiles(projectsDir) {
-  const out = [];
-  let projects = [];
+export function listSessionFiles(projectsDir: string): SessionFileInfo[] {
+  const out: SessionFileInfo[] = [];
+  let projects: fs.Dirent[] = [];
   try {
     projects = fs.readdirSync(projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
   } catch {
@@ -1109,7 +1414,7 @@ export function listSessionFiles(projectsDir) {
   }
   for (const p of projects) {
     const dir = path.join(projectsDir, p.name);
-    let files = [];
+    let files: string[] = [];
     try {
       files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
     } catch {
@@ -1141,16 +1446,21 @@ export function listSessionFiles(projectsDir) {
 // Schema-conformant Trace Bundle export (schemas/trace.schema.json)
 // ---------------------------------------------------------------------------
 
-const ISO = (ms) => new Date(ms).toISOString();
-const digestOrNull = (s) => (s ? sha256digest(String(s)) : null);
+const ISO = (ms: number): string => new Date(ms).toISOString();
+const digestOrNull = (s: unknown): string | null => (s ? sha256digest(String(s)) : null);
 
-export function toBundle(session) {
+type BundleSpanBase = Pick<
+  TraceBundleSpan,
+  'trace_id' | 'span_id' | 'parent_span_id' | 'turn_index' | 'seq' | 'name' | 'duration_ms' | 'status' | 'raw_ref' | 'extra'
+>;
+
+export function toBundle(session: Session): TraceBundle {
   const traceId = hex32(`agentlens:trace:${session.sessionId}`);
-  const spanIdOf = (id) => hex16(`agentlens:span:${session.sessionId}:${id}`);
+  const spanIdOf = (id: string | null | undefined): string => hex16(`agentlens:span:${session.sessionId}:${id}`);
   const callStats = session.callStats || computeCallStats(session.spans);
 
-  const bundleSpans = [];
-  const errors = session.errors.map((e) => ({
+  const bundleSpans: TraceBundleSpan[] = [];
+  const errors: TraceBundleError[] = session.errors.map((e) => ({
     error_id: e.errorId,
     trace_id: traceId,
     span_id: spanIdOf(e.spanId),
@@ -1167,7 +1477,7 @@ export function toBundle(session) {
 
   for (const s of session.spans) {
     if (s.kind === 'turn') continue;
-    const base = {
+    const base: BundleSpanBase = {
       trace_id: traceId,
       span_id: spanIdOf(s.id),
       parent_span_id: s.parentId ? spanIdOf(s.parentId) : null,
@@ -1196,15 +1506,17 @@ export function toBundle(session) {
       });
     } else if (s.kind === 'tool') {
       const d = s.detail || {};
-      const isRetrieval = ['file_read', 'search', 'web'].includes(s.toolCategory);
+      const isRetrieval = s.toolCategory
+        ? (['file_read', 'search', 'web'] as ToolCategory[]).includes(s.toolCategory)
+        : false;
       const argsStr = d.inputFull || '';
       const baseTool = {
         ...base,
-        kind: isRetrieval ? 'retrieval' : 'tool_call',
+        kind: (isRetrieval ? 'retrieval' : 'tool_call') as 'retrieval' | 'tool_call',
         tool_name: s.toolName || 'unknown',
         tool_name_safe: s.toolName || 'unknown',
         tool_use_id: d.toolUseId || s.id,
-        category: isRetrieval ? s.toolCategory : s.toolCategory || 'other',
+        category: isRetrieval ? (s.toolCategory as ToolCategory) : s.toolCategory || 'other',
         args_digest: digestOrNull(argsStr),
         args_ref: null,
         success: d.isError ? false : true,
@@ -1237,14 +1549,14 @@ export function toBundle(session) {
 
   // seq per turn
   bundleSpans.sort((a, b) => (a.turn_index - b.turn_index) || 0);
-  const seqByTurn = new Map();
+  const seqByTurn = new Map<number, number>();
   for (const sp of bundleSpans) {
     const n = seqByTurn.get(sp.turn_index) || 0;
     sp.seq = n;
     seqByTurn.set(sp.turn_index, n + 1);
   }
 
-  const turns = session.turns.map((t) => ({
+  const turns: TraceBundleTurn[] = session.turns.map((t) => ({
     trace_id: traceId,
     turn_index: t.index,
     prompt_id: t.promptId ?? null,
@@ -1264,11 +1576,11 @@ export function toBundle(session) {
     status: t.errors ? 'error' : 'ok',
     error_ref: null,
     compaction: session.spans.some((s) => s.kind === 'compact' && s.turnIndex === t.index),
-  }));
+  })) as TraceBundleTurn[];
 
   const rootSpanIds = session.turns.map((t) => spanIdOf(t.id));
 
-  return {
+  const bundle: TraceBundle = {
     schema_version: '2026-12-01',
     exported_at: ISO(Date.now()),
     session: {
@@ -1299,7 +1611,7 @@ export function toBundle(session) {
       started_at: session.startedAt || ISO(Date.now()),
       ended_at: session.endedAt,
       duration_ms: Math.round(session.durationMs),
-      status: session.stats.errors ? 'error' : 'ok',
+      status: session.stats.errors ? 'error' : 'ok' as TraceBundleTrace['status'],
       stop_reason: null,
       turns_count: session.stats.turns,
       llm_calls_count: session.stats.llmCalls,
@@ -1320,10 +1632,11 @@ export function toBundle(session) {
     spans: bundleSpans,
     errors,
   };
+  return bundle;
 }
 
 /** Summary used by the session list. */
-export function toSummary(session) {
+export function toSummary(session: Session): SessionSummary {
   return {
     sessionId: session.sessionId,
     title: session.title,

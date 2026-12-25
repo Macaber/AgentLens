@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": [
+    "apps/viewer/server.ts",
+    "apps/viewer/lib/**/*.ts",
+    "apps/viewer/public/types.ts",
+    "apps/viewer/public/call-stats.ts",
+    "apps/viewer/test/**/*.ts"
+  ]
+}
