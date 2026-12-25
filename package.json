@@ -1,0 +1,12 @@
+{
+  "name": "agentlens",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AgentLens — local-first observability & eval for coding agents",
+  "type": "module",
+  "scripts": {
+    "dev": "node apps/viewer/server.mjs",
+    "start": "node apps/viewer/server.mjs",
+    "validate": "npx --yes ajv-cli@5 validate --spec=draft2020 --strict=false -s schemas/trace.schema.json -r schemas/common.schema.json -d examples/schemas/trace.bundle.example.json && npx --yes ajv-cli@5 validate --spec=draft2020 --strict=false -s schemas/dataset.schema.json -r schemas/common.schema.json -d examples/datasets/coding-core/1/items.json"
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlens.dev/schemas/dataset.schema.json",
+  "title": "AgentLens Dataset (items file)",
+  "description": "A list of evaluation cases (items.yaml / items.jsonl). Mirrors docs/AgentLens-开发方案.md §6.1. A published dataset version (dataset_id@version) is immutable; content_hash = sha256(canonicalized items).",
+  "type": "array",
+  "minItems": 1,
+  "items": { "$ref": "#/$defs/dataset_item" },
+  "$defs": {
+    "dataset_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "task", "repo", "success"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" },
+        "task": { "type": "string", "minLength": 1 },
+        "repo": { "$ref": "#/$defs/repo" },
+        "setup": { "$ref": "#/$defs/setup" },
+        "success": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Rule assertions. All must pass for the item to count as passed.",
+          "items": { "$ref": "#/$defs/assertion" }
+        },
+        "constraints": { "$ref": "#/$defs/constraints" },
+        "graders": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Grader ids, e.g. rule, llm_judge:code_quality, trajectory:default.",
+          "default": ["rule"]
+        },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "source_trace_id": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/trace_id" }, { "type": "null" }],
+          "description": "Trace this case was frozen from, if created via `agentlens dataset from-traces`."
+        }
+      }
+    },
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "commit"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cmd": { "type": "string" },
+        "timeout_s": { "type": "integer", "minimum": 1, "default": 300 }
+      }
+    },
+    "assertion": {
+      "oneOf": [
+        { "$ref": "#/$defs/assert_command" },
+        { "$ref": "#/$defs/assert_git_diff" },
+        { "$ref": "#/$defs/assert_no_secret" }
+      ]
+    },
+    "assert_command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "run"],
+      "properties": {
+        "type": { "const": "command" },
+        "run": { "type": "string", "minLength": 1 },
+        "expect_exit": { "type": "integer", "default": 0 },
+        "timeout_s": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "assert_git_diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "git_diff" },
+        "must_touch": { "type": "array", "items": { "type": "string" } },
+        "forbid_touch": { "type": "array", "items": { "type": "string" } },
+        "max_changed_lines": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "assert_no_secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "patterns"],
+      "properties": {
+        "type": { "const": "no_secret" },
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "Regexes scanned against diff / output; any hit fails the case."
+        }
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_cost_usd": { "type": "number", "minimum": 0 },
+        "max_duration_s": { "type": "integer", "minimum": 1 },
+        "max_tool_calls": { "type": "integer", "minimum": 0 },
+        "max_turns": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

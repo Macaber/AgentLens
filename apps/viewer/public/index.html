@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentLens</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="brand-name">AgentLens</span>
+        <span class="brand-sub">本地 trace 观察台</span>
+      </div>
+      <div class="search-wrap">
+        <span class="ico">⌕</span>
+        <input id="search" type="search" placeholder="搜索会话 / 项目…" autocomplete="off" />
+      </div>
+      <div id="src-filter" class="src-filter"></div>
+      <div class="list-toolbar">
+        <span id="list-count" class="muted"></span>
+        <button id="sort-btn" class="btn ghost small" title="切换时间排序">最新在前 ↓</button>
+      </div>
+      <div id="session-list" class="session-list"></div>
+      <div class="sidebar-foot">
+        <span id="source-path" class="source-path" title=""></span>
+        <button id="refresh" class="btn ghost small" title="重新扫描本地 transcript">重新扫描</button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header class="appbar">
+        <div class="appbar-left">
+          <button class="icon-btn" id="toggle-sidebar" title="折叠会话列表">☰</button>
+          <span class="crumb">
+            <span class="crumb-title" id="crumb-title">AgentLens</span>
+            <span class="crumb-sub mono" id="crumb-sub"></span>
+          </span>
+        </div>
+        <nav class="tabs" id="tabs" role="tablist">
+          <button class="tab is-active" data-view="trace" role="tab" title="Trace · 执行时间线">Trace</button>
+          <button class="tab" data-view="context" role="tab" title="Context Window · 上下文窗口">Context</button>
+          <button class="tab" data-view="content" role="tab" title="Content Map · 内容地图">Content</button>
+        </nav>
+        <div class="appbar-right">
+          <button class="icon-btn" id="copy-link" title="复制深链">⧉</button>
+          <button class="icon-btn" id="open-bundle" title="下载 Trace Bundle (JSON)">{ }</button>
+        </div>
+      </header>
+
+      <div id="empty" class="empty">
+        <div class="ico">◍</div>
+        <div class="empty-title">正在读取本地会话…</div>
+        <div class="empty-sub">数据直接读取 ~/.claude/projects 下的 JSONL，不写数据库。</div>
+      </div>
+
+      <div id="content" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="meta-strip" id="meta-strip"></div>
+        <div class="view-scroll" id="view-scroll">
+          <section class="view" id="view-trace">
+            <div class="metric-strip" id="cards"></div>
+            <div class="controls">
+              <div class="chips" id="chips"></div>
+              <div class="spacer"></div>
+              <div class="zoom">
+                <button class="btn is-active" id="toggle-collapse" title="跳过空闲间隔，按活跃时间显示">压缩空闲</button>
+                <button class="btn" id="zoom-out" title="缩小">−</button>
+                <span id="zoom-label" class="zoom-label">100%</span>
+                <button class="btn" id="zoom-in" title="放大">+</button>
+                <button class="btn" id="zoom-fit">适应</button>
+                <button class="btn" id="toggle-density" title="切换行高">舒适</button>
+              </div>
+            </div>
+            <div id="timeline-wrap" class="timeline-wrap">
+              <div id="timeline" class="timeline"></div>
+            </div>
+          </section>
+
+          <section class="view hidden" id="view-context">
+            <div class="view-sub">每次 LLM 调用的 prompt 构成与增长。token 为 transcript 真实值；内容构成按字符数 ÷ 4 估算（≈）。</div>
+            <div class="metric-strip" id="ctx-metrics"></div>
+            <div class="panel ctx-chart">
+              <div class="panel-head">
+                <span class="title">上下文增长</span>
+                <span class="panel-note" id="ctx-chart-note"></span>
+              </div>
+              <div class="ctx-svg-wrap" id="ctx-chart"></div>
+              <div class="ctx-legend" id="ctx-legend"></div>
+            </div>
+            <div class="ctx-lower">
+              <div class="panel ctx-compose" id="ctx-compose"></div>
+              <div class="panel ctx-side" id="ctx-side"></div>
+            </div>
+          </section>
+
+          <section class="view hidden" id="view-content">
+            <div class="view-sub">这次会话的内容都花在哪了（含子代理，子代理内容单列一类）。体量按字符数 ÷ 4 估算，点击色块或明细行可定位到对应 span。</div>
+            <div class="metric-strip" id="cm-metrics"></div>
+            <div class="cm-toolbar">
+              <div class="segmented" id="cm-mode">
+                <button class="seg is-active" data-mode="treemap">分块</button>
+                <button class="seg" data-mode="bars">条形</button>
+              </div>
+              <span class="badge est">≈ 按字符数 ÷ 4 估算</span>
+              <div class="spacer"></div>
+              <span class="muted" id="cm-scope-note"></span>
+            </div>
+            <div class="cm-layout">
+              <div class="cm-main">
+                <div id="cm-treemap" class="cm-treemap"></div>
+                <div id="cm-fixed" class="cm-fixed"></div>
+              </div>
+              <div class="cm-side">
+                <div id="cm-detail-head" class="cm-detail-head"></div>
+                <div id="cm-list" class="cm-list"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <aside id="detail" class="detail hidden">
+      <div class="detail-head">
+        <div id="detail-title" class="detail-title"></div>
+        <button id="detail-close" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </aside>
+  </div>
+  <div id="tip" class="tip hidden" role="tooltip"></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

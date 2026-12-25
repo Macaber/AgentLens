@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlens.dev/schemas/common.schema.json",
+  "title": "AgentLens common definitions",
+  "description": "Shared scalar types, enums and value objects used by AgentLens schemas. Mirrors docs/AgentLens-开发方案.md §3.",
+  "$defs": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Schema version date, e.g. 2026-12-01. Monotonic; fields are only added, never removed."
+    },
+    "agent": {
+      "type": "string",
+      "enum": ["claude_code", "opencode", "other"],
+      "description": "Observed coding agent."
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "W3C trace-id (32 lowercase hex chars)."
+    },
+    "span_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "W3C span-id (16 lowercase hex chars)."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Content digest. Plaintext is never stored in normalized rows; it lives in agentlens_raw_events behind a ref."
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^(raw_evt_[0-9A-Za-z_-]+|raw:[0-9A-Za-z_.:-]+)$",
+      "description": "Pointer into agentlens_raw_events (e.g. raw_evt_000123) or a raw blob store (e.g. raw:s3://...)."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 timestamp with timezone offset."
+    },
+    "tokens": {
+      "type": "object",
+      "description": "Normalized token counters. Claude Code cache_creation_tokens maps to cache_write; OpenCode reasoning maps to reasoning.",
+      "additionalProperties": false,
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "cache_read": { "type": "integer", "minimum": 0 },
+        "cache_write": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "description": "Cost in USD plus provenance. cost_source tells whether the agent reported it or AgentLens recomputed it from a pricing table.",
+      "additionalProperties": false,
+      "properties": {
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "cost_source": {
+          "type": "string",
+          "enum": ["agent_reported", "recomputed", "unknown"]
+        },
+        "pricing_table_version": { "type": ["string", "null"] }
+      }
+    },
+    "trace_status": {
+      "type": "string",
+      "enum": ["ok", "error", "timeout", "cancelled"]
+    },
+    "span_status": {
+      "type": "string",
+      "enum": ["ok", "error", "cancelled"]
+    },
+    "tool_category": {
+      "type": "string",
+      "enum": [
+        "file_read",
+        "file_edit",
+        "shell",
+        "search",
+        "web",
+        "mcp",
+        "agent",
+        "skill",
+        "other"
+      ]
+    },
+    "error_type": {
+      "type": "string",
+      "enum": [
+        "llm_error",
+        "llm_refusal",
+        "tool_error",
+        "permission_denied",
+        "retry_exhausted",
+        "timeout",
+        "compaction",
+        "cancelled",
+        "internal"
+      ]
+    }
+  }
+}

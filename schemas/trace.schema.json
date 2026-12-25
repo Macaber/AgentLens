@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlens.dev/schemas/trace.schema.json",
+  "title": "AgentLens Trace Bundle",
+  "description": "A normalized AgentLens trace bundle: one task/session run (trace) with its turns, spans (llm_call | tool_call | retrieval) and errors. See docs/AgentLens-开发方案.md §3. Note: storage flattens tokens.* into tokens_* columns; the API/export form keeps the nested object.",
+  "type": "object",
+  "required": ["schema_version", "trace", "turns", "spans", "errors"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/schema_version" },
+    "exported_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "session": { "$ref": "#/$defs/session" },
+    "trace": { "$ref": "#/$defs/trace" },
+    "turns": { "type": "array", "items": { "$ref": "#/$defs/turn" } },
+    "spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+    "errors": { "type": "array", "items": { "$ref": "#/$defs/error" } }
+  },
+  "$defs": {
+    "session": {
+      "type": "object",
+      "description": "Lightweight grouping of traces that belong to the same native agent session (Claude Code session.id / OpenCode sessionID).",
+      "additionalProperties": true,
+      "required": ["session_id", "agent"],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "agent": { "$ref": "common.schema.json#/$defs/agent" },
+        "agent_version": { "type": ["string", "null"] },
+        "trace_group_id": { "type": ["string", "null"] },
+        "parent_session_id": {
+          "type": ["string", "null"],
+          "description": "OpenCode subagent sessions: parentID from session.created. Null for main sessions."
+        },
+        "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "ended_at": { "type": ["string", "null"], "format": "date-time" },
+        "turn_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "trace": {
+      "type": "object",
+      "description": "AgentLens Trace = one task/session run (the unit of evaluation). May span multiple OTel traces (one per turn in Claude Code); root_span_ids links them.",
+      "additionalProperties": true,
+      "required": [
+        "trace_id",
+        "trace_group_id",
+        "agent",
+        "model",
+        "started_at",
+        "duration_ms",
+        "status"
+      ],
+      "properties": {
+        "trace_id": { "$ref": "common.schema.json#/$defs/trace_id" },
+        "trace_group_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Groups the per-turn OTel traces of one run (= session_id or runner-generated run id)."
+        },
+        "agent": { "$ref": "common.schema.json#/$defs/agent" },
+        "agent_version": { "type": ["string", "null"] },
+        "adapter_version": { "type": ["string", "null"] },
+        "model": { "type": "string" },
+        "session_id": { "type": ["string", "null"] },
+        "task_id": { "type": ["string", "null"] },
+        "dataset_item_id": { "type": ["string", "null"] },
+        "experiment_id": { "type": ["string", "null"] },
+        "variant": { "type": ["string", "null"] },
+        "repo_url": { "type": ["string", "null"] },
+        "git_sha": { "type": ["string", "null"] },
+        "env_fingerprint": { "type": ["string", "null"] },
+        "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "ended_at": { "type": ["string", "null"], "format": "date-time" },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "status": { "$ref": "common.schema.json#/$defs/trace_status" },
+        "stop_reason": { "type": ["string", "null"] },
+        "turns_count": { "type": "integer", "minimum": 0 },
+        "llm_calls_count": { "type": "integer", "minimum": 0 },
+        "tool_calls_count": { "type": "integer", "minimum": 0 },
+        "errors_count": { "type": "integer", "minimum": 0 },
+        "tokens": { "$ref": "common.schema.json#/$defs/tokens" },
+        "cost": { "$ref": "common.schema.json#/$defs/cost" },
+        "root_span_ids": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/span_id" },
+          "description": "One root span per OTel trace in this group (Claude Code: claude_code.interaction)."
+        },
+        "ingested_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "turn": {
+      "type": "object",
+      "description": "One user prompt and everything it triggered.",
+      "additionalProperties": true,
+      "required": ["turn_index", "started_at", "duration_ms", "status"],
+      "properties": {
+        "trace_id": { "$ref": "common.schema.json#/$defs/trace_id" },
+        "turn_index": { "type": "integer", "minimum": 0 },
+        "prompt_id": {
+          "type": ["string", "null"],
+          "description": "Claude Code prompt.id; OpenCode messageID (to be verified in M0)."
+        },
+        "otel_trace_id": { "type": ["string", "null"] },
+        "root_span_id": { "type": ["string", "null"] },
+        "user_prompt_digest": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+        },
+        "user_prompt_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "user_prompt_length": { "type": ["integer", "null"], "minimum": 0 },
+        "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "llm_calls_count": { "type": "integer", "minimum": 0 },
+        "tool_calls_count": { "type": "integer", "minimum": 0 },
+        "tokens": { "$ref": "common.schema.json#/$defs/tokens" },
+        "cost": { "$ref": "common.schema.json#/$defs/cost" },
+        "status": { "$ref": "common.schema.json#/$defs/span_status" },
+        "error_ref": { "type": ["string", "null"] },
+        "compaction": { "type": "boolean", "description": "True when the turn triggered context compaction." }
+      }
+    },
+    "span": {
+      "description": "Discriminated union over span kind.",
+      "oneOf": [
+        { "$ref": "#/$defs/llm_call" },
+        { "$ref": "#/$defs/tool_call" },
+        { "$ref": "#/$defs/retrieval" }
+      ]
+    },
+    "span_common": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["span_id", "kind", "turn_index", "seq", "duration_ms", "status"],
+      "properties": {
+        "trace_id": { "$ref": "common.schema.json#/$defs/trace_id" },
+        "span_id": { "$ref": "common.schema.json#/$defs/span_id" },
+        "parent_span_id": { "type": ["string", "null"] },
+        "turn_index": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "kind": { "type": "string", "enum": ["llm_call", "tool_call", "retrieval"] },
+        "name": { "type": ["string", "null"], "description": "Original span name, e.g. claude_code.llm_request." },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "status": { "$ref": "common.schema.json#/$defs/span_status" },
+        "raw_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "extra": {
+          "type": "object",
+          "description": "Unknown / adapter-specific attributes kept verbatim so adapter upgrades never require re-ingest.",
+          "additionalProperties": true
+        }
+      }
+    },
+    "llm_call": {
+      "allOf": [
+        { "$ref": "#/$defs/span_common" },
+        {
+          "type": "object",
+          "required": ["model"],
+          "properties": {
+            "kind": { "const": "llm_call" },
+            "model": { "type": "string" },
+            "provider": { "type": ["string", "null"] },
+            "query_source": {
+              "type": ["string", "null"],
+              "description": "Claude Code query_source_safe, e.g. repl_main_thread or agent.builtin.general-purpose."
+            },
+            "agent_id": { "type": ["string", "null"] },
+            "parent_agent_id": { "type": ["string", "null"] },
+            "tokens": { "$ref": "common.schema.json#/$defs/tokens" },
+            "cost": { "$ref": "common.schema.json#/$defs/cost" },
+            "duration_ms": { "type": "integer", "minimum": 0 },
+            "ttft_ms": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "description": "Time to first token when the agent reports it; null otherwise (verify in M0)."
+            },
+            "retry_count": { "type": "integer", "minimum": 0 },
+            "stop_reason": { "type": ["string", "null"] },
+            "error_class": { "type": ["string", "null"] },
+            "request_digest": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+            },
+            "request_ref": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+            },
+            "response_digest": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+            },
+            "response_ref": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+            },
+            "effort": { "type": ["string", "null"] },
+            "speed": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "tool_call_fields": {
+      "type": "object",
+      "required": ["tool_name", "tool_use_id", "category"],
+      "properties": {
+        "tool_name": { "type": "string" },
+        "tool_name_safe": { "type": ["string", "null"] },
+        "tool_use_id": { "type": "string" },
+        "category": { "$ref": "common.schema.json#/$defs/tool_category" },
+        "args_digest": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+        },
+        "args_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "file_path_digest": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+        },
+        "file_path_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "bash_command_class": { "type": ["string", "null"] },
+        "bash_argv0": { "type": ["string", "null"] },
+        "mcp_server_name": { "type": ["string", "null"] },
+        "mcp_tool_name": { "type": ["string", "null"] },
+        "success": { "type": ["boolean", "null"] },
+        "error_class": { "type": ["string", "null"] },
+        "error_ref": { "type": ["string", "null"] },
+        "wait_permission_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "decision": {
+          "type": ["string", "null"],
+          "enum": ["accept", "reject", "cancelled", null]
+        },
+        "decision_source": { "type": ["string", "null"] },
+        "output_digest": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+        },
+        "output_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "output_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "diff_ref": { "type": ["string", "null"] }
+      }
+    },
+    "tool_call": {
+      "allOf": [
+        { "$ref": "#/$defs/span_common" },
+        { "$ref": "#/$defs/tool_call_fields" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "tool_call" }
+          }
+        }
+      ]
+    },
+    "retrieval": {
+      "description": "Coding-agent retrieval: file read / code search / web fetch. Reuses the tool_call shape with category constrained to retrieval categories.",
+      "allOf": [
+        { "$ref": "#/$defs/span_common" },
+        { "$ref": "#/$defs/tool_call_fields" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "retrieval" },
+            "category": { "type": "string", "enum": ["file_read", "search", "web"] },
+            "query_digest": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+            },
+            "query_ref": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+            },
+            "result_count": { "type": ["integer", "null"], "minimum": 0 },
+            "result_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "cache_hit": { "type": ["boolean", "null"] }
+          }
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["error_id", "type", "recoverable"],
+      "properties": {
+        "error_id": { "type": "string", "minLength": 1 },
+        "trace_id": { "$ref": "common.schema.json#/$defs/trace_id" },
+        "span_id": { "type": ["string", "null"] },
+        "turn_index": { "type": ["integer", "null"], "minimum": 0 },
+        "type": { "$ref": "common.schema.json#/$defs/error_type" },
+        "error_class": { "type": ["string", "null"] },
+        "message_digest": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/digest" }, { "type": "null" }]
+        },
+        "message_ref": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ref" }, { "type": "null" }]
+        },
+        "recoverable": { "type": "boolean" },
+        "related_tool_use_id": { "type": ["string", "null"] },
+        "related_request_id": { "type": ["string", "null"] },
+        "occurred_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    }
+  }
+}
