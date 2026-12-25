@@ -54,4 +54,5 @@ jobs:
           curl -fsS http://127.0.0.1:8787/ | grep -q '/dist/app.js'
           test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/dist/app.js)" = "200"
           test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/dist/call-stats.js)" = "200"
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/dist/time-filter.js)" = "200"
           echo "viewer smoke test passed"

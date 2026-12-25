@@ -569,7 +569,12 @@ pre.block.is-open { max-height: 1400px; }
   .tabs .tab { padding: 0 8px; }
 }
 
-/* source filter + project groups */
+/* time range presets + source filter + project groups */
+.time-filter { display: flex; gap: 2px; margin: 0 12px 8px; padding: 2px; background: var(--bg-3); border: 1px solid var(--border-hairline); border-radius: var(--r-sm); }
+.time-seg { flex: 1 1 0; min-width: 0; height: 22px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); font-size: 10.5px; line-height: 22px; white-space: nowrap; cursor: pointer; }
+.time-seg:hover { color: var(--text); background: var(--bg-2); }
+.time-seg.is-active { background: var(--bg-2); color: var(--accent-text); box-shadow: var(--shadow-1); }
+.time-seg:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .src-filter { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
 .src-chip { font: inherit; font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-2); color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .src-chip:hover { background: var(--bg-3); color: var(--text); }

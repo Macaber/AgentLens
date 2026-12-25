@@ -9,6 +9,7 @@ export type SourceId = 'claude' | 'dsh' | 'antigravity' | 'bocomcode';
 export type ViewName = 'trace' | 'context' | 'content';
 export type FilterKey = 'all' | 'llm' | 'tool' | 'skill' | 'bash' | 'subagent' | 'compact' | 'error';
 export type SortDir = 'asc' | 'desc';
+export type TimeRangePreset = 'all' | 'today' | '7d' | '30d';
 export type Density = 'compact' | 'comfy';
 export type SpanKind = 'turn' | 'llm' | 'tool' | 'subagent' | 'compact';
 export type ToolCategory =
@@ -626,6 +627,7 @@ export interface ViewerState {
   filter: FilterKey;
   search: string;
   sourceFilter: string;
+  timeRange: TimeRangePreset;
   sortDir: SortDir;
   collapsedProjects: Set<string>;
   selectedId: string | null;

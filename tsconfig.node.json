@@ -12,6 +12,7 @@
     "apps/viewer/lib/**/*.ts",
     "apps/viewer/public/types.ts",
     "apps/viewer/public/call-stats.ts",
+    "apps/viewer/public/time-filter.ts",
     "apps/viewer/test/**/*.ts"
   ]
 }

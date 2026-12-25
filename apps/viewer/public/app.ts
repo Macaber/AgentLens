@@ -2,6 +2,16 @@
    Design spec: docs/viewer-design-spec.md */
 
 import { computeCallStats, isSkillSpan, UNKNOWN_TOOL_NAME } from './call-stats.ts';
+import {
+  TIME_RANGE_LABELS,
+  TIME_RANGE_OPTIONS,
+  filterSessionsByTimeRange,
+  isTimeRangePreset,
+  parseStartedAt,
+  readStoredTimeRange,
+  writeStoredTimeRange,
+} from './time-filter.ts';
+import type { StorageLike } from './time-filter.ts';
 import type {
   CompressionGap,
   CompressionSeg,
@@ -33,6 +43,7 @@ const state: ViewerState = {
   filter: 'all',
   search: '',
   sourceFilter: 'all',
+  timeRange: 'all',
   sortDir: 'desc',
   collapsedProjects: new Set<string>(),
   selectedId: null,
@@ -45,6 +56,14 @@ const state: ViewerState = {
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id) as HTMLElement;
+
+function safeLocalStorage(): StorageLike | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 const esc = (s: unknown): string =>
   String(s ?? '')
@@ -152,6 +171,7 @@ const hexToRgba = (hex: string, a: number): string => {
 // ---------------------------------------------------------------- boot
 
 async function boot(): Promise<void> {
+  state.timeRange = readStoredTimeRange(safeLocalStorage());
   bindEvents();
   const res = await fetch('/api/health');
   const health = (await res.json()) as HealthResponse;
@@ -399,16 +419,34 @@ async function loadSessions(): Promise<void> {
   renderSessionList();
 }
 
-function renderSourceFilter(): void {
+function renderTimeFilter(): void {
+  const host = $('time-filter');
+  if (!host) return;
+  host.innerHTML = TIME_RANGE_OPTIONS.map((opt) => {
+    const active = opt.key === state.timeRange;
+    return `<button type="button" class="time-seg${active ? ' is-active' : ''}" data-range="${opt.key}" title="${esc(opt.title)}" aria-pressed="${active}">${esc(opt.label)}</button>`;
+  }).join('');
+  host.querySelectorAll('.time-seg').forEach((el) => {
+    el.addEventListener('click', () => {
+      const next = (el as HTMLElement).dataset.range;
+      if (!isTimeRangePreset(next) || next === state.timeRange) return;
+      state.timeRange = next;
+      writeStoredTimeRange(safeLocalStorage(), next);
+      renderSessionList();
+    });
+  });
+}
+
+function renderSourceFilter(scope: readonly SessionListItem[] = state.sessions): void {
   const host = $('src-filter');
   if (!host) return;
-  const counts: Record<string, number> = { all: state.sessions.length };
-  for (const s of state.sessions) {
+  const counts: Record<string, number> = { all: scope.length };
+  for (const s of scope) {
     const k = s.source || 'other';
     counts[k] = (counts[k] || 0) + 1;
   }
   const order = ['all', 'claude', 'dsh', 'antigravity', 'bocomcode'];
-  const keys = order.filter((k) => k === 'all' || counts[k]);
+  const keys = order.filter((k) => k === 'all' || counts[k] || k === state.sourceFilter);
   for (const k of Object.keys(counts)) if (!keys.includes(k)) keys.push(k);
   host.innerHTML = keys
     .map(
@@ -434,7 +472,7 @@ function sessionItemEl(s: SessionListItem): HTMLElement {
       <div class="si-title">${esc(s.title || s.sessionId)}</div>
       <div class="si-meta">
         ${s.source ? `<span class="si-src ${esc(s.source)}" title="${esc(SRC_TITLE[s.source] || s.source)}">${esc(SRC_LABEL[s.source] || s.source)}</span>` : ''}
-        <span>${esc(fmtTime(s.startedAt ? Date.parse(s.startedAt) : null))}</span>
+        <span>${esc(fmtTime(parseStartedAt(s.startedAt)))}</span>
         <span>${esc(fmtDur(s.durationMs))}</span>
         ${s.stats?.errors ? '<span class="si-dot-err" title="有错误"></span>' : ''}
         <span class="si-num">${esc(fmtTok(total))}</span>
@@ -457,14 +495,17 @@ interface ProjectGroup {
 }
 
 function renderSessionList(): void {
-  renderSourceFilter();
+  const now = Date.now();
+  const timed = filterSessionsByTimeRange(state.sessions, state.timeRange, now);
+  renderTimeFilter();
+  renderSourceFilter(timed);
   const list = $('session-list');
   const q = state.search;
   const src = state.sourceFilter;
   const dir = state.sortDir === 'asc' ? 1 : -1;
-  const tsOf = (s: SessionListItem): number => (s.startedAt ? Date.parse(s.startedAt) : 0) || 0;
+  const tsOf = (s: SessionListItem): number => parseStartedAt(s.startedAt) ?? 0;
 
-  const items = state.sessions
+  const items = timed
     .filter((s) => src === 'all' || s.source === src)
     .filter((s) => !q || [s.title, s.project, s.cwd, s.sessionId, ...(s.models || [])].join(' ').toLowerCase().includes(q))
     .sort((a, b) => (tsOf(a) - tsOf(b)) * dir);
@@ -506,7 +547,17 @@ function renderSessionList(): void {
     list.appendChild(wrap);
   }
   if (!items.length) {
-    list.innerHTML = `<div class="placeholder">没有匹配「${esc(q)}」的会话</div>`;
+    const rangeActive = state.timeRange !== 'all';
+    const rangeLabel = TIME_RANGE_LABELS[state.timeRange];
+    const msg =
+      q && rangeActive
+        ? `「${rangeLabel}」内没有匹配「${q}」的会话`
+        : q
+          ? `没有匹配「${q}」的会话`
+          : rangeActive
+            ? `「${rangeLabel}」内没有会话`
+            : '没有符合筛选条件的会话';
+    list.innerHTML = `<div class="placeholder">${esc(msg)}</div>`;
   }
 }
 
